@@ -101,9 +101,8 @@ def resolver_data_com_edi(registro: dict, indice: IndiceEdi) -> tuple[dict, bool
     """Completa mes/ano pela base EDI. Retorna (registro, consultou_edi).
 
     Regras:
-    - data completa ou texto sem dia legivel: nao consulta a base;
-    - data vazia/None, data parcial ou lista 'candidatas': consulta por NF + serie;
-    - data vazia/None usa a base como fallback: resolve se a NF + serie tem uma unica data;
+    - data completa, vazia, None ou sem dia: nao consulta a base;
+    - data parcial ou lista 'candidatas' (datas completas possiveis): consulta por NF + serie;
     - so resolve quando sobra exatamente uma data compativel; senao a data vira None
       (A Validar), pois uma data parcial nao e valida para o contrato de classificar().
     """
@@ -111,8 +110,7 @@ def resolver_data_com_edi(registro: dict, indice: IndiceEdi) -> tuple[dict, bool
     candidatas = registro.get('candidatas') or []
     # Remove a chave auxiliar para nao quebrar a validacao estrita de classificar().
     base = {chave: valor for chave, valor in registro.items() if chave != 'candidatas'}
-    sem_data = not data
-    if not sem_data and not data_e_parcial(data) and not candidatas:
+    if not data_e_parcial(data) and not candidatas:
         # Texto sem dia legivel nao vai a base: vira A Validar.
         if isinstance(data, str) and data and not PADRAO_COMPLETA.fullmatch(data):
             base['data'] = None
@@ -124,8 +122,6 @@ def resolver_data_com_edi(registro: dict, indice: IndiceEdi) -> tuple[dict, bool
     if candidatas:
         validas = {c for c in map(_converter_data_edi, candidatas) if c}
         compativeis = sorted(validas & datas_edi)
-    elif sem_data:
-        compativeis = sorted(datas_edi)
     else:
         compativeis = _filtrar_candidatas(data, datas_edi)
 
