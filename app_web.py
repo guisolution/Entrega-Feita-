@@ -12,6 +12,7 @@ from PIL import Image
 from werkzeug.utils import secure_filename
 
 from canhotos import chamar_agente_tess, exportar_para_excel, extrair_paginas
+from edi import carregar_indice_edi, resolver_data_com_edi
 
 LIMITE_ARQUIVOS = 5
 LIMITE_MB = 12
@@ -55,6 +56,10 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
     if not chave_api or min(agente_id, workspace_id) < 1:
         abort(503, description='Confira a configuração da Tess no arquivo .env.')
 
+    # Carrega a base EDI uma vez por relatorio; se estiver indisponivel, o indice vem vazio
+    # e os canhotos duvidosos seguem para validacao manual.
+    indice_edi = carregar_indice_edi()
+
     itens = []
     with requests.Session() as sessao:
         sessao.headers.update({
@@ -65,6 +70,18 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
             for pagina, imagem in enumerate(_paginas(caminho), start=1):
                 registros = chamar_agente_tess(imagem, agente_id, sessao)
                 for ordem, registro in enumerate(registros, start=1):
+                    # Pre-validacao: so consulta a EDI quando a data esta parcial ou ha candidatas.
+                    nf = registro.get('numero_nf')
+                    serie = registro.get('serie')
+                    data_lida = registro.get('data')
+                    candidatas = registro.get('candidatas')
+                    registro, consultou = resolver_data_com_edi(registro, indice_edi)
+                    print(
+                        f'EDI NF={nf!r} serie={serie!r} data_lida={data_lida!r} '
+                        f'candidatas={candidatas!r} chaves_edi={len(indice_edi)} '
+                        f"consultou={consultou} data_final={registro.get('data')!r}",
+                        flush=True,
+                    )
                     origem = f'{caminho.name} | pagina {pagina} | canhoto {ordem}'
                     itens.append((origem, registro))
     exportar_para_excel(itens, saida)
