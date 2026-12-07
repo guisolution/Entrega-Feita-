@@ -11,10 +11,12 @@
     #area { display: block; padding: 1.5rem; border: 2px dashed #64748b; border-radius: .75rem; text-align: center; }
     #area.ativa { background: #dbeafe; }
     #arquivo { display: block; max-width: 100%; margin: 1rem auto 0; }
-    button { padding: .7rem 1rem; border: 0; border-radius: .5rem; background: #1d4ed8; color: white; font: inherit; }
-    button:disabled { background: #e2e8f0; color: #334155; }
+    button { padding: .7rem 1rem; border: 0; border-radius: .5rem; background: #1d4ed8; color: white; font: inherit; cursor: pointer; }
+    button:disabled { background: #e2e8f0; color: #334155; cursor: default; }
     #selecao { overflow-wrap: anywhere; }
     #estado { min-height: 1.5em; }
+    #links-download { display: flex; gap: .75rem; flex-wrap: wrap; margin-top: .5rem; }
+    #links-download a { color: #1d4ed8; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -22,24 +24,28 @@
   <h1>Relatório de Canhotos</h1>
   <p id="limites">Até {{ limite_arquivos }} arquivos PDF, PNG ou JPEG de até {{ limite_mb }} MB cada. PDFs: até {{ limite_paginas }} páginas.</p>
   <form id="formulario" action="{{ url_for('baixar_relatorio') }}" method="post" enctype="multipart/form-data"
-        data-quantidade="{{ limite_arquivos }}" data-limite="{{ limite_bytes }}" data-relatorio="{{ nome_relatorio }}">
+        data-quantidade="{{ limite_arquivos }}" data-limite="{{ limite_bytes }}"
+        data-relatorio="{{ nome_relatorio }}" data-canhotos-ok="{{ nome_canhotos_ok }}">
     <label id="area" for="arquivo">Arraste seus arquivos aqui ou selecione abaixo
       <input id="arquivo" name="arquivo" type="file" multiple accept="{{ extensoes }}" aria-describedby="limites">
     </label>
     <p id="selecao" aria-live="polite">Nenhum arquivo selecionado.</p>
-    <button id="baixar" type="submit" disabled>Baixar relatório</button>
+    <button id="baixar" type="submit" disabled>Baixar relatórios (2 Excels)</button>
     <p id="estado" role="status"></p>
+    <div id="links-download"></div>
   </form>
-  <p>As páginas serão enviadas à Tess AI para análise.</p>
+  <p>Serão gerados 2 arquivos Excel: o relatório completo e a planilha apenas com os canhotos OK (Nota Fiscal, Série e Data de Entrega).</p>
   <noscript>Ative o JavaScript para usar este formulário.</noscript>
 </main>
 <script>
+  const MIME_EXCEL = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const formulario = document.querySelector('#formulario');
   const campo = document.querySelector('#arquivo');
   const area = document.querySelector('#area');
   const botao = document.querySelector('#baixar');
   const selecao = document.querySelector('#selecao');
   const estado = document.querySelector('#estado');
+  const linksDownload = document.querySelector('#links-download');
   const extensoes = campo.accept.split(',');
   const limite = Number(formulario.dataset.limite);
   const mensagens = {
@@ -49,14 +55,39 @@
     415: 'Use um arquivo PDF, PNG ou JPEG.',
     422: 'Confira o formato, a resolução e o limite de páginas.',
     502: 'A Tess não conseguiu gerar o relatório. Tente novamente.',
-    503: 'Confira a configuração da Tess no arquivo .env.'
+    503: 'Confira a configuração da Tess no arquivo .env.',
+    504: 'A Tess não respondeu a tempo. Tente novamente.'
   };
   let selecionados = [];
   let processando = false;
+  let urlsAtivas = [];
+
+  function limparUrls() {
+    for (const url of urlsAtivas) URL.revokeObjectURL(url);
+    urlsAtivas = [];
+    linksDownload.replaceChildren();
+  }
+
+  function base64ParaBlob(b64, tipo) {
+    const binario = atob(b64);
+    const bytes = new Uint8Array(binario.length);
+    for (let i = 0; i < binario.length; i++) bytes[i] = binario.charCodeAt(i);
+    return new Blob([bytes], { type: tipo });
+  }
+
+  function dispararDownload(url, nome) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = nome;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
 
   function selecionar(arquivos) {
     selecionados = Array.from(arquivos);
     estado.textContent = '';
+    limparUrls();
     if (!selecionados.length || selecionados.length > Number(formulario.dataset.quantidade)) {
       estado.textContent = `Selecione de 1 a ${formulario.dataset.quantidade} arquivos.`;
     } else {
@@ -98,26 +129,35 @@
     if (botao.disabled || !selecionados.length || processando) return;
     processando = true;
     botao.disabled = campo.disabled = true;
+    limparUrls();
     estado.textContent = 'Processando. Isso pode levar alguns minutos.';
     const envio = new FormData();
     for (const arquivo of selecionados) envio.append('arquivo', arquivo);
     try {
       const resposta = await fetch(formulario.action, {
-        method: 'POST', body: envio, headers: {'X-Canhotos-Local': '1'}
+        method: 'POST',
+        body: envio,
+        headers: { 'X-Canhotos-Local': '1', 'Accept': 'application/json' }
       });
       if (!resposta.ok) {
-        estado.textContent = mensagens[resposta.status] ?? 'Não foi possível gerar o relatório.';
+        estado.textContent = mensagens[resposta.status] ?? 'Não foi possível gerar os relatórios.';
         return;
       }
-      const endereco = URL.createObjectURL(await resposta.blob());
-      const link = document.createElement('a');
-      link.href = endereco;
-      link.download = formulario.dataset.relatorio;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(endereco), 30_000);
-      estado.textContent = 'Relatório gerado. Confira os downloads do navegador.';
+      const dados = await resposta.json();
+      dados.arquivos.forEach((item, idx) => {
+        const blob = base64ParaBlob(item.conteudo_base64, MIME_EXCEL);
+        const endereco = URL.createObjectURL(blob);
+        urlsAtivas.push(endereco);
+
+        const atalho = document.createElement('a');
+        atalho.href = endereco;
+        atalho.download = item.nome;
+        atalho.textContent = `Baixar ${item.nome}`;
+        linksDownload.append(atalho);
+
+        setTimeout(() => dispararDownload(endereco, item.nome), idx * 250);
+      });
+      estado.textContent = 'Os 2 arquivos Excel foram gerados! Confira os downloads (ou clique nos links abaixo).';
     } catch {
       estado.textContent = 'Não foi possível concluir o download. Confira se o servidor está rodando.';
     } finally {

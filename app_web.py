@@ -1,3 +1,4 @@
+import base64
 import os
 from collections.abc import Iterator
 from functools import lru_cache
@@ -9,14 +10,17 @@ import pypdfium2 as pdfium
 import requests
 from dotenv import load_dotenv
 from flask import (
-    Flask, Response, abort, current_app, render_template, request, send_file,
+    Flask, Response, abort, current_app, jsonify, render_template, request, send_file,
 )
 from PIL import Image
 from werkzeug.utils import secure_filename
 
 from canhotos import (
     TempoLeituraTessEsgotado,
+    caminho_saida_ok,
     chamar_agente_tess,
+    descrever_consulta_edi,
+    exportar_canhotos_ok_para_excel,
     exportar_para_excel,
     extrair_paginas,
 )
@@ -30,6 +34,7 @@ LIMITE_PAGINAS = 10
 FORMATOS_IMAGEM = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG'}
 EXTENSOES = ('.pdf', *FORMATOS_IMAGEM)
 NOME_RELATORIO = 'relatorio_canhotos.xlsx'
+NOME_CANHOTOS_OK = 'canhotos_ok.xlsx'
 MIME_EXCEL = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 ERROS_DOCUMENTO = (OSError, ValueError, Image.DecompressionBombError, pdfium.PdfiumError)
 
@@ -54,7 +59,9 @@ def _paginas(caminho: Path) -> Iterator[bytes]:
         abort(422, description='Confira o formato, a resolução e o limite de páginas.')
 
 
-def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
+def _gerar_relatorio(
+    caminhos: list[Path], saida: Path, saida_ok: Path | None = None,
+) -> None:
     chave_api = os.getenv('TESS_API_KEY', '').strip()
     try:
         agente_id = int(os.getenv('TESS_AGENT_ID', ''))
@@ -92,10 +99,14 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
                         ),
                     )
                 for ordem, registro in enumerate(registros, start=1):
-                    registro, _ = resolver_data_com_edi(registro, obter_indice_edi)
+                    registro, consultou = resolver_data_com_edi(registro, obter_indice_edi)
+                    registro['consulta_edi'] = descrever_consulta_edi(registro, consultou)
                     origem = f'{caminho.name} | pagina {pagina} | canhoto {ordem}'
                     itens.append((origem, registro))
+
+    destino_ok = saida_ok or caminho_saida_ok(saida)
     exportar_para_excel(itens, saida)
+    exportar_canhotos_ok_para_excel(itens, destino_ok)
 
 
 def criar_app() -> Flask:
@@ -110,9 +121,14 @@ def criar_app() -> Flask:
     @app.get('/')
     def inicio() -> str:
         return render_template(
-            'index.html', extensoes=','.join(EXTENSOES), limite_mb=LIMITE_MB,
-            limite_bytes=LIMITE_BYTES, limite_paginas=LIMITE_PAGINAS,
-            nome_relatorio=NOME_RELATORIO, limite_arquivos=LIMITE_ARQUIVOS,
+            'index.html',
+            extensoes=','.join(EXTENSOES),
+            limite_mb=LIMITE_MB,
+            limite_bytes=LIMITE_BYTES,
+            limite_paginas=LIMITE_PAGINAS,
+            nome_relatorio=NOME_RELATORIO,
+            nome_canhotos_ok=NOME_CANHOTOS_OK,
+            limite_arquivos=LIMITE_ARQUIVOS,
         )
 
     @app.post('/relatorio')
@@ -127,6 +143,7 @@ def criar_app() -> Flask:
             pasta = Path(temporario)
             caminhos = []
             saida = pasta / NOME_RELATORIO
+            saida_ok = pasta / NOME_CANHOTOS_OK
             for indice, arquivo in enumerate(arquivos, start=1):
                 nome = Path(secure_filename(arquivo.filename or ''))
                 extensao = nome.suffix.lower()
@@ -148,15 +165,34 @@ def criar_app() -> Flask:
                     abort(422, description='Documento inválido no lote.')
                 caminhos.append(caminho)
             try:
-                _gerar_relatorio(caminhos, saida)
+                _gerar_relatorio(caminhos, saida, saida_ok)
             except (requests.RequestException, RuntimeError, ValueError, KeyError, IndexError, TypeError) as erro:
                 import traceback
                 traceback.print_exc()
                 # Respostas da Tess podem conter dados do documento. Não registre o corpo.
                 app.logger.warning('Falha ao gerar relatório: %s', type(erro).__name__)
                 abort(502, description='Não foi possível gerar o relatório com a Tess.')
-            relatorio = BytesIO(saida.read_bytes())
+            bytes_relatorio = saida.read_bytes()
+            bytes_ok = saida_ok.read_bytes()
 
+        if 'application/json' in request.headers.get('Accept', ''):
+            resposta = jsonify({
+                'arquivos': [
+                    {
+                        'nome': NOME_RELATORIO,
+                        'conteudo_base64': base64.b64encode(bytes_relatorio).decode('ascii'),
+                    },
+                    {
+                        'nome': NOME_CANHOTOS_OK,
+                        'conteudo_base64': base64.b64encode(bytes_ok).decode('ascii'),
+                    },
+                ],
+            })
+            resposta.headers['Cache-Control'] = 'no-store'
+            resposta.headers['X-Content-Type-Options'] = 'nosniff'
+            return resposta
+
+        relatorio = BytesIO(bytes_relatorio)
         resposta = send_file(relatorio, mimetype=MIME_EXCEL, as_attachment=True,
                              download_name=NOME_RELATORIO)
         resposta.headers['Cache-Control'] = 'no-store'
