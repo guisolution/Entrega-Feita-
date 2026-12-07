@@ -13,13 +13,14 @@ import requests
 from dotenv import load_dotenv
 from openpyxl import Workbook
 from openpyxl.comments import Comment
-from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from PIL import Image, ImageOps
 
 from edi import carregar_indice_edi, resolver_data_com_edi
 
 GRUPOS = ('Canhotos ok', 'Canhotos a Validar', 'Canhotos com Informação faltante')
 CHAVES = ('numero_nf', 'serie', 'data', 'assinado')
+CHAVES_OPCIONAIS = ('consulta_edi',)
 API_BASE = 'https://api.tess.im'
 LIMITE_PIXELS = 40_000_000
 TENTATIVAS_PROCESSAMENTO = 30
@@ -32,8 +33,13 @@ ETAPA_EXECUCAO = "execução do agente"
 
 def classificar(registro: dict) -> int:
     """Classifica o canhoto entre OK (0), A Validar (1) ou Informacao Faltante (2)."""
-    if not isinstance(registro, dict) or set(registro) != set(CHAVES):
+    if not isinstance(registro, dict):
         raise ValueError('Estrutura de dados do registro e invalida')
+    chaves_registro = set(registro) - set(CHAVES_OPCIONAIS)
+    if chaves_registro != set(CHAVES):
+        raise ValueError('Estrutura de dados do registro e invalida')
+    if 'consulta_edi' in registro and not isinstance(registro['consulta_edi'], str):
+        raise ValueError('Campo consulta_edi fora do contrato')
 
     nf, serie, data, assinado = (registro[chave] for chave in CHAVES)
 
@@ -71,6 +77,12 @@ def descrever_consulta_edi(registro: dict, consultou: bool) -> str:
     if registro.get('data'):
         return 'Consultado - data confirmada'
     return 'Consultado - sem correspondência'
+
+
+def caminho_saida_ok(caminho_relatorio: Path) -> Path:
+    """Deriva o caminho padrão do segundo Excel contendo apenas os canhotos OK."""
+    sufixo = caminho_relatorio.suffix or '.xlsx'
+    return caminho_relatorio.with_name(f'{caminho_relatorio.stem}_ok{sufixo}')
 
 
 def preparar_imagem(imagem: Image.Image) -> bytes:
@@ -207,9 +219,40 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
     verificar_resposta(resposta_agente, ETAPA_EXECUCAO)
 
     corpo = resposta_agente.json()
-    saida_bruta = corpo['responses'][0]['output']
+    respostas = corpo.get('responses') or []
+    if not respostas:
+        raise RuntimeError(f'Tess não retornou responses no corpo: {json.dumps(corpo, ensure_ascii=False)[:500]}')
+
+    resposta_item = respostas[0]
+    saida_bruta = resposta_item.get('output') or ''
+    response_id = resposta_item.get('id')
+
+    # Caso o execute retorne antes da LLM finalizar, faz polling pelo ID da resposta
+    for _ in range(TENTATIVAS_PROCESSAMENTO):
+        status = resposta_item.get('status')
+        if saida_bruta.strip() or status in ('succeeded', 'failed', 'error'):
+            break
+        if not response_id:
+            break
+        time.sleep(ESPERA_SEGUNDOS)
+        consulta = sessao.get(
+            f'{API_BASE}/agents/responses/{response_id}',
+            timeout=TIMEOUT_EXECUCAO,
+            allow_redirects=False,
+        )
+        verificar_resposta(consulta, ETAPA_EXECUCAO)
+        resposta_item = consulta.json()
+        saida_bruta = resposta_item.get('output') or ''
+
     print('SAIDA BRUTA TESS:', repr(saida_bruta[:500]))
     texto_limpo = saida_bruta.strip()
+    if not texto_limpo:
+        print('RESPOSTA COMPLETA TESS (VAZIA):', json.dumps(corpo, ensure_ascii=False)[:1000])
+        raise RuntimeError(
+            f"Agente Tess retornou saída vazia (status={resposta_item.get('status')}, "
+            f"erro={resposta_item.get('error') or resposta_item.get('message')})"
+        )
+
     if texto_limpo.startswith('```'):
         texto_limpo = texto_limpo.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
     registros = json.loads(texto_limpo)
@@ -220,16 +263,22 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
     return registros
 
 
+def _extrair_item(item: tuple) -> tuple[str, dict, str]:
+    """Normaliza tuplas de 2 ou 3 posições para (origem, registro, consulta_edi)."""
+    origem, reg = item[0], item[1]
+    edi = item[2] if len(item) > 2 else reg.get('consulta_edi', 'Não consultado')
+    return origem, reg, edi
+
+
 def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
-    """Gera a planilha exatamente no modelo visual: Resumo + 3 blocos ordenados."""
+    """Gera a planilha de relatório completo: Resumo + 3 blocos ordenados + Consulta EDI."""
     livro = Workbook()
     aba = livro.active
     aba.title = 'Canhotos'
 
     blocos = [[], [], []]
     for item in itens:
-        origem, reg = item[0], item[1]
-        edi = item[2] if len(item) > 2 else 'Não consultado'
+        origem, reg, edi = _extrair_item(item)
         categoria = classificar(reg)
         blocos[categoria].append((origem, reg, edi))
 
@@ -324,17 +373,68 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
         livro.save(f)
 
 
+def exportar_canhotos_ok_para_excel(itens: list, caminho_saida: Path) -> None:
+    """Gera o segundo Excel contendo apenas os canhotos completos (OK), com NF, Série e Data de Entrega."""
+    livro = Workbook()
+    aba = livro.active
+    aba.title = 'Canhotos OK'
+
+    borda_fina = Side(style='thin', color='B0B0B0')
+    borda_padrao = Border(left=borda_fina, right=borda_fina, top=borda_fina, bottom=borda_fina)
+    cor_cabecalho = PatternFill('solid', fgColor='E9ECEF')
+
+    nomes_colunas = ('Nota Fiscal', 'Série', 'Data de Entrega')
+    for col_idx, nome_col in enumerate(nomes_colunas, start=1):
+        celula = aba.cell(row=1, column=col_idx, value=nome_col)
+        celula.font = Font(bold=True, size=10)
+        celula.alignment = Alignment(horizontal='center', vertical='center')
+        celula.fill = cor_cabecalho
+        celula.border = borda_padrao
+
+    linha_atual = 2
+    for item in itens:
+        _, reg, _ = _extrair_item(item)
+        # Inclui todo canhoto completo (OK), tenha vindo direto da imagem ou confirmado pelo EDI.
+        if classificar(reg) == 0:
+            valores = (reg['numero_nf'], reg['serie'], reg['data'])
+            for col_idx, val in enumerate(valores, start=1):
+                celula = aba.cell(row=linha_atual, column=col_idx, value=val)
+                celula.alignment = Alignment(horizontal='center' if col_idx > 1 else 'left')
+                celula.border = borda_padrao
+                celula.font = Font(size=10)
+            linha_atual += 1
+
+    larguras = {'A': 24, 'B': 14, 'C': 20}
+    for col_letra, largura in larguras.items():
+        aba.column_dimensions[col_letra].width = largura
+
+    with caminho_saida.open('xb') as f:
+        livro.save(f)
+
+
 def principal() -> None:
     """Execucao principal via CLI com leitura do .env."""
     load_dotenv()
 
     parser = argparse.ArgumentParser(description='Processador de Canhotos via Agente Tess AI')
     parser.add_argument('arquivos', nargs='+', type=Path, help='Arquivos de imagem (PNG, JPG) ou PDF')
-    parser.add_argument('-o', '--output', type=Path, required=True, help='Arquivo Excel de saida (.xlsx)')
+    parser.add_argument('-o', '--output', type=Path, required=True, help='Arquivo Excel de relatorio completo (.xlsx)')
+    parser.add_argument(
+        '--output-ok',
+        type=Path,
+        default=None,
+        help='Arquivo Excel apenas com os canhotos OK (.xlsx). Padrao: <output>_ok.xlsx',
+    )
     args = parser.parse_args()
+
+    saida_ok = args.output_ok or caminho_saida_ok(args.output)
 
     if args.output.exists():
         parser.error(f'O arquivo de destino "{args.output}" ja existe. Escolha outro nome para nao sobrescrever.')
+    if saida_ok.exists():
+        parser.error(f'O arquivo de destino "{saida_ok}" ja existe. Escolha outro nome para nao sobrescrever.')
+    if args.output.resolve() == saida_ok.resolve():
+        parser.error('Os arquivos de relatorio e de canhotos OK precisam ter caminhos diferentes.')
 
     chave_api = os.getenv('TESS_API_KEY')
     agente_id_str = os.getenv('TESS_AGENT_ID')
@@ -373,12 +473,15 @@ def principal() -> None:
                     registros = chamar_agente_tess(img_bytes, agente_id, sessao)
                     for ordem_canhoto, reg in enumerate(registros, start=1):
                         reg, consultou = resolver_data_com_edi(reg, obter_indice_edi)
+                        reg['consulta_edi'] = descrever_consulta_edi(reg, consultou)
                         classificar(reg)
                         origem = f'{caminho.name} | pagina {num_pagina} | canhoto {ordem_canhoto}'
-                        itens_processados.append((origem, reg, descrever_consulta_edi(reg, consultou)))
+                        itens_processados.append((origem, reg))
 
         exportar_para_excel(itens_processados, args.output)
-        print(f'Processamento concluido com sucesso! Planilha gerada em: {args.output}')
+        exportar_canhotos_ok_para_excel(itens_processados, saida_ok)
+        print(f'Processamento concluido com sucesso! Relatorio gerado em: {args.output}')
+        print(f'Planilha de canhotos OK gerada em: {saida_ok}')
 
     except Exception as erro:
         logging.error('Falha na execucao: %s: %s (arquivo: %d, ultima pagina: %d)',
