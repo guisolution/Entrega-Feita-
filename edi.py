@@ -1,10 +1,13 @@
 import logging
 import os
 import re
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
+from zipfile import BadZipFile
 
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 logger = logging.getLogger(__name__)
 
@@ -14,14 +17,17 @@ COLUNA_NF = 'Nº NF-e'
 COLUNA_SERIE = 'Sér'
 COLUNA_DATA = 'Dt. Confirm. Cliente'
 FORMATOS_DATA_EDI = ('%d.%m.%Y', '%d/%m/%Y', '%Y-%m-%d')
-DESCONHECIDO = '??'
-
-# dd/mm/aaaa, dd/mm/aa ou dd/mm; mes e ano podem vir como '??' ('????' no ano).
-# 'dd/xx' com xx > 12 (ex.: '08/25') e lido como dia/ano abreviado (ver _compativel).
-PADRAO_PARCIAL = re.compile(r'(\d{2})/(\d{2}|\?\?)(?:/(\d{4}|\d{2}|\?\?\?\?|\?\?))?')
-PADRAO_COMPLETA = re.compile(r'\d{2}/\d{2}/\d{4}')
+FORMATO_DATA_CANHOTO = '%d/%m/%Y'
+PADRAO_DATA_CANHOTO = re.compile(r'[0-9]{2}/[0-9]{2}/[0-9]{4}')
+PADRAO_DATA_PARCIAL = re.compile(
+    r'^(?P<dia>[0-9]{2})/(?P<mes>[0-9]{2}|\?\?)(?:/(?P<ano>[0-9]{4}|\?\?\?\?))?$'
+)
+PADRAO_IDENTIFICADOR = re.compile(r'[0-9]{1,32}')
+MINIMO_CANDIDATAS = 1
+MAXIMO_CANDIDATAS = 4
 
 IndiceEdi = dict[tuple[int, int], set[date]]
+PadraoData = tuple[int, int | None, int | None]
 
 
 def _converter_data_edi(valor: object) -> date | None:
@@ -41,8 +47,8 @@ def _converter_data_edi(valor: object) -> date | None:
 
 def _inteiro_ou_none(valor: object) -> int | None:
     # A base grava a NF com zeros a esquerda ('000106383'); comparar como inteiro evita falso negativo.
-    texto = str(valor or '').strip()
-    return int(texto) if texto.isdigit() else None
+    texto = str(valor if valor is not None else '').strip()
+    return int(texto) if PADRAO_IDENTIFICADOR.fullmatch(texto) else None
 
 
 def carregar_indice_edi(caminho: Path | None = None) -> IndiceEdi:
@@ -52,7 +58,7 @@ def carregar_indice_edi(caminho: Path | None = None) -> IndiceEdi:
     try:
         # read_only evita carregar todas as linhas do Excel de uma vez.
         livro = load_workbook(caminho, read_only=True, data_only=True)
-    except (OSError, ValueError) as erro:
+    except (OSError, ValueError, BadZipFile, InvalidFileException) as erro:
         logger.warning(
             'Base EDI indisponível (%s); canhotos duvidosos seguem para validação.',
             type(erro).__name__,
@@ -92,73 +98,110 @@ def carregar_indice_edi(caminho: Path | None = None) -> IndiceEdi:
     return indice
 
 
-def data_e_parcial(data: object) -> bool:
-    """True se a data e um texto legivel (dd/mm, dd/mm/aa, dd/??/aaaa...) mas nao completa."""
-    if not isinstance(data, str):
-        return False
-    data = data.strip()
-    if PADRAO_COMPLETA.fullmatch(data):
-        return False
-    return bool(PADRAO_PARCIAL.fullmatch(data))
+def _ler_data_canhoto(valor: object) -> date | None:
+    if not isinstance(valor, str) or not PADRAO_DATA_CANHOTO.fullmatch(valor):
+        return None
+    try:
+        return datetime.strptime(valor, FORMATO_DATA_CANHOTO).date()
+    except ValueError:
+        return None
 
 
-def _compativel(parcial: str, candidata: date) -> bool:
-    correspondencia = PADRAO_PARCIAL.fullmatch(str(parcial).strip())
-    if not correspondencia:
-        return True  # ilegivel: nao filtra
-    dia, mes, ano = correspondencia.groups()
-    if int(dia) != candidata.day:
-        return False
+def _parsear_padrao_data(valor: object) -> PadraoData | None:
+    """Extrai (dia, mes_ou_None, ano_ou_None) de data completa ou parcial válida."""
+    if not isinstance(valor, str):
+        return None
+    match = PADRAO_DATA_PARCIAL.fullmatch(valor.strip())
+    if not match:
+        return None
 
-    # 'dd/aa' (ex.: '08/25'): o segundo grupo e na verdade o ano abreviado.
-    if ano is None and mes != DESCONHECIDO and int(mes) > 12:
-        ano, mes = mes, None
+    dia = int(match.group('dia'))
+    mes_str = match.group('mes')
+    ano_str = match.group('ano')
 
-    if mes not in (None, DESCONHECIDO) and 1 <= int(mes) <= 12 and int(mes) != candidata.month:
+    mes = None if mes_str == '??' else int(mes_str)
+    ano = None if ano_str in (None, '????') else int(ano_str)
+
+    if not (1 <= dia <= 31):
+        return None
+    if mes is not None and not (1 <= mes <= 12):
+        return None
+
+    # Valida combinação no calendário quando possível (usa ano bissexto 2024 se ano ausente).
+    if mes is not None:
+        try:
+            date(ano if ano is not None else 2024, mes, dia)
+        except ValueError:
+            return None
+
+    return (dia, mes, ano)
+
+
+def _padrao_combina(data_edi: date, padrao: PadraoData) -> bool:
+    dia, mes, ano = padrao
+    if data_edi.day != dia:
         return False
-    if ano not in (None, '????', DESCONHECIDO):
-        valor = int(ano)
-        valor = valor + 2000 if valor < 100 else valor
-        if valor != candidata.year:
-            return False
+    if mes is not None and data_edi.month != mes:
+        return False
+    if ano is not None and data_edi.year != ano:
+        return False
     return True
 
 
-def _filtrar_candidatas(parcial: str, datas_edi: set[date]) -> list[date]:
-    return sorted(d for d in datas_edi if _compativel(parcial, d))
+def _extrair_padroes_candidatas(valores: object) -> set[PadraoData]:
+    if not isinstance(valores, list) or not (
+        MINIMO_CANDIDATAS <= len(valores) <= MAXIMO_CANDIDATAS
+    ):
+        return set()
+
+    padroes: set[PadraoData] = set()
+    for valor in valores:
+        padrao = _parsear_padrao_data(valor)
+        if padrao is None:
+            return set()
+        padroes.add(padrao)
+
+    return padroes if len(padroes) == len(valores) else set()
 
 
-def resolver_data_com_edi(registro: dict, indice: IndiceEdi) -> tuple[dict, bool]:
-    """Completa a data pela base EDI. Retorna (registro, consultou_edi).
+def resolver_data_com_edi(
+    registro: dict[str, object],
+    indice: IndiceEdi | Callable[[], IndiceEdi],
+) -> tuple[dict[str, object], bool]:
+    """Desempata dia/mês/ano ou completa data parcial por NF e série usando o EDI."""
+    resultado = registro.copy()
+    valores = resultado.pop('candidatas', None)
+    if 'data' not in resultado:
+        return resultado, False
 
-    Regras:
-    - data completa: nao consulta a base;
-    - lista 'candidatas': interseccao com as datas da base para NF + serie;
-    - data parcial: filtra as datas da base por dia/mes/ano conhecidos;
-    - data vazia, None ou ilegivel: a base e a unica fonte;
-    - so resolve quando sobra exatamente uma data; senao a data vira None
-      (A Validar), pois uma data parcial nao e valida para o contrato de classificar().
-    """
-    data = registro.get('data')
-    candidatas = registro.get('candidatas') or []
-    # Remove a chave auxiliar para nao quebrar a validacao estrita de classificar().
-    base = {chave: valor for chave, valor in registro.items() if chave != 'candidatas'}
+    data = resultado['data']
+    # Se o agente reconheceu uma data completa válida ou confirmou em branco, mantém como está.
+    if data == '' or _ler_data_canhoto(data) is not None:
+        return resultado, False
 
-    # Data completa e legivel: nao precisa da base.
-    if not candidatas and isinstance(data, str) and PADRAO_COMPLETA.fullmatch(data.strip()):
-        return base, False
+    resultado['data'] = None
 
-    nf, serie = _inteiro_ou_none(base.get('numero_nf')), _inteiro_ou_none(base.get('serie'))
-    datas_edi = indice.get((nf, serie), set()) if nf is not None and serie is not None else set()
-
-    if candidatas:
-        validas = {c for c in map(_converter_data_edi, candidatas) if c}
-        compativeis = sorted(validas & datas_edi)
-    elif data_e_parcial(data):
-        compativeis = _filtrar_candidatas(data, datas_edi)
+    # Regra A: data parcial (dia legível, mês e/ou ano ausentes ou ilegíveis).
+    if data is not None:
+        padrao_parcial = _parsear_padrao_data(data)
+        padroes = {padrao_parcial} if padrao_parcial is not None else set()
+    # Regra B: lista de candidatas (dúvida em dia, mês e/ou ano).
     else:
-        # Vazia, None ou ilegivel: resolve se a base tiver uma unica data para a nota.
-        compativeis = sorted(datas_edi)
+        padroes = _extrair_padroes_candidatas(valores)
 
-    base['data'] = compativeis[0].strftime('%d/%m/%Y') if len(compativeis) == 1 else None
-    return base, True
+    nf = _inteiro_ou_none(resultado.get('numero_nf'))
+    serie = _inteiro_ou_none(resultado.get('serie'))
+    if not padroes or nf is None or serie is None:
+        return resultado, False
+
+    base = indice() if callable(indice) else indice
+    datas_edi = base.get((nf, serie), set())
+    compativeis = {
+        data_edi
+        for data_edi in datas_edi
+        if any(_padrao_combina(data_edi, padrao) for padrao in padroes)
+    }
+
+    if len(compativeis) == 1:
+        resultado['data'] = next(iter(compativeis)).strftime(FORMATO_DATA_CANHOTO)
+    return resultado, True

@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterator
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,11 +8,18 @@ from tempfile import TemporaryDirectory
 import pypdfium2 as pdfium
 import requests
 from dotenv import load_dotenv
-from flask import Flask, Response, abort, render_template, request, send_file
+from flask import (
+    Flask, Response, abort, current_app, render_template, request, send_file,
+)
 from PIL import Image
 from werkzeug.utils import secure_filename
 
-from canhotos import chamar_agente_tess, exportar_para_excel, extrair_paginas
+from canhotos import (
+    TempoLeituraTessEsgotado,
+    chamar_agente_tess,
+    exportar_para_excel,
+    extrair_paginas,
+)
 from edi import carregar_indice_edi, resolver_data_com_edi
 
 LIMITE_ARQUIVOS = 5
@@ -56,9 +64,8 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
     if not chave_api or min(agente_id, workspace_id) < 1:
         abort(503, description='Confira a configuração da Tess no arquivo .env.')
 
-    # Carrega a base EDI uma vez por relatorio; se estiver indisponivel, o indice vem vazio
-    # e os canhotos duvidosos seguem para validacao manual.
-    indice_edi = carregar_indice_edi()
+    # Não abre a planilha se o relatório não tiver uma dúvida de dia elegível.
+    obter_indice_edi = lru_cache(maxsize=1)(carregar_indice_edi)
 
     itens = []
     with requests.Session() as sessao:
@@ -66,22 +73,26 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
             'Authorization': f'Bearer {chave_api}',
             'x-workspace-id': str(workspace_id),
         })
-        for caminho in caminhos:
+        for arquivo, caminho in enumerate(caminhos, start=1):
             for pagina, imagem in enumerate(_paginas(caminho), start=1):
-                registros = chamar_agente_tess(imagem, agente_id, sessao)
-                for ordem, registro in enumerate(registros, start=1):
-                    # Pre-validacao: so consulta a EDI quando a data esta parcial ou ha candidatas.
-                    nf = registro.get('numero_nf')
-                    serie = registro.get('serie')
-                    data_lida = registro.get('data')
-                    candidatas = registro.get('candidatas')
-                    registro, consultou = resolver_data_com_edi(registro, indice_edi)
-                    print(
-                        f'EDI NF={nf!r} serie={serie!r} data_lida={data_lida!r} '
-                        f'candidatas={candidatas!r} chaves_edi={len(indice_edi)} '
-                        f"consultou={consultou} data_final={registro.get('data')!r}",
-                        flush=True,
+                try:
+                    registros = chamar_agente_tess(imagem, agente_id, sessao)
+                    print('JSON BRUTO TESS:', registros)
+                except TempoLeituraTessEsgotado as erro:
+                    current_app.logger.warning(
+                        'Tempo de leitura da Tess esgotado: etapa=%s '
+                        'arquivo=%d pagina=%d limite_leitura=%ds',
+                        erro.etapa, arquivo, pagina, erro.limite_segundos,
                     )
+                    abort(
+                        504,
+                        description=(
+                            f'A Tess não respondeu a tempo na etapa de {erro.etapa} '
+                            f'(arquivo {arquivo}, página {pagina}).'
+                        ),
+                    )
+                for ordem, registro in enumerate(registros, start=1):
+                    registro, _ = resolver_data_com_edi(registro, obter_indice_edi)
                     origem = f'{caminho.name} | pagina {pagina} | canhoto {ordem}'
                     itens.append((origem, registro))
     exportar_para_excel(itens, saida)
@@ -89,7 +100,7 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
 
 def criar_app() -> Flask:
     """Cria o servidor local de upload e download de relatórios."""
-    load_dotenv(Path(__file__).with_name('.env'))
+    load_dotenv(Path(__file__).with_name('.env'), override=True)
     app = Flask(__name__)
     app.config.update(
         MAX_CONTENT_LENGTH=LIMITE_ARQUIVOS * LIMITE_BYTES + MARGEM_MULTIPART,
@@ -139,6 +150,8 @@ def criar_app() -> Flask:
             try:
                 _gerar_relatorio(caminhos, saida)
             except (requests.RequestException, RuntimeError, ValueError, KeyError, IndexError, TypeError) as erro:
+                import traceback
+                traceback.print_exc()
                 # Respostas da Tess podem conter dados do documento. Não registre o corpo.
                 app.logger.warning('Falha ao gerar relatório: %s', type(erro).__name__)
                 abort(502, description='Não foi possível gerar o relatório com a Tess.')
