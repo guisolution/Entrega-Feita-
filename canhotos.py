@@ -6,6 +6,7 @@ import os
 import re
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 import requests
@@ -15,12 +16,18 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from PIL import Image, ImageOps
 
+from edi import carregar_indice_edi, resolver_data_com_edi
+
 GRUPOS = ('Canhotos ok', 'Canhotos a Validar', 'Canhotos com Informação faltante')
 CHAVES = ('numero_nf', 'serie', 'data', 'assinado')
 API_BASE = 'https://api.tess.im'
 LIMITE_PIXELS = 40_000_000
 TENTATIVAS_PROCESSAMENTO = 30
 ESPERA_SEGUNDOS = 2
+TIMEOUT_UPLOAD = (10, 90)
+TIMEOUT_EXECUCAO = (10, 500)
+ETAPA_UPLOAD = "upload"
+ETAPA_EXECUCAO = "execução do agente"
 
 
 def classificar(registro: dict) -> int:
@@ -115,22 +122,49 @@ def extrair_paginas(caminho: Path):
                 yield preparar_imagem(img)
 
 
+class TempoLeituraTessEsgotado(requests.exceptions.ReadTimeout):
+    """Identifica em qual etapa da Tess o limite de leitura foi atingido."""
+
+    def __init__(self, etapa: str, limite_segundos: int) -> None:
+        self.etapa = etapa
+        self.limite_segundos = limite_segundos
+        super().__init__(f'Tess: limite de leitura de {limite_segundos}s em {etapa}.')
+
+
+def _post_tess(
+    sessao: requests.Session,
+    endereco: str,
+    *,
+    etapa: str,
+    timeout: tuple[int, int],
+    **opcoes: object,
+) -> requests.Response:
+    try:
+        return sessao.post(
+            endereco, timeout=timeout, allow_redirects=False, **opcoes
+        )
+    except requests.exceptions.ReadTimeout:
+        # A Tess pode ter recebido o POST mesmo sem responder a tempo.
+        raise TempoLeituraTessEsgotado(etapa, timeout[1]) from None
+
+
 def verificar_resposta(resposta: requests.Response, etapa: str) -> None:
-    """Levanta erro mostrando o corpo da resposta da API (sem expor credenciais)."""
+    """Rejeita erros HTTP sem incluir dados do documento na mensagem."""
     if not resposta.ok:
-        raise RuntimeError(f'{etapa} - HTTP {resposta.status_code}: {resposta.text[:800]}')
+        raise RuntimeError(f'{etapa} - HTTP {resposta.status_code}')
 
 
 def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Session) -> list:
     """Faz upload da pagina no chat e executa o agente extrator."""
-    resposta_upload = sessao.post(
+    resposta_upload = _post_tess(
+        sessao,
         f'{API_BASE}/files',
+        etapa=ETAPA_UPLOAD,
+        timeout=TIMEOUT_UPLOAD,
         files={'file': ('pagina.png', imagem_bytes, 'image/png')},
         data={'process': 'true'},
-        timeout=(10, 90),
-        allow_redirects=False
     )
-    verificar_resposta(resposta_upload, 'Upload')
+    verificar_resposta(resposta_upload, ETAPA_UPLOAD)
     file_id = int(resposta_upload.json()['id'])
 
     payload = {
@@ -147,11 +181,12 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
     # responde 422 "not processed yet"; nesse caso esperamos e tentamos de novo.
     resposta_agente = None
     for _ in range(TENTATIVAS_PROCESSAMENTO):
-        resposta_agente = sessao.post(
+        resposta_agente = _post_tess(
+            sessao,
             f'{API_BASE}/agents/{agente_id}/execute',
+            etapa=ETAPA_EXECUCAO,
+            timeout=TIMEOUT_EXECUCAO,
             json=payload,
-            timeout=(10, 115),
-            allow_redirects=False
         )
         if resposta_agente.status_code == 422 and 'not processed yet' in resposta_agente.text:
             time.sleep(ESPERA_SEGUNDOS)
@@ -160,14 +195,18 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
     else:
         raise RuntimeError('Tempo esgotado aguardando o Tess processar o arquivo')
 
-    verificar_resposta(resposta_agente, 'Execucao do agente')
+    verificar_resposta(resposta_agente, ETAPA_EXECUCAO)
 
     corpo = resposta_agente.json()
     saida_bruta = corpo['responses'][0]['output']
-    registros = json.loads(saida_bruta)
+    print('SAIDA BRUTA TESS:', repr(saida_bruta[:500]))
+    texto_limpo = saida_bruta.strip()
+    if texto_limpo.startswith('```'):
+        texto_limpo = texto_limpo.split('\n', 1)[-1].rsplit('```', 1)[0].strip()
+    registros = json.loads(texto_limpo)
 
     if not isinstance(registros, list):
-        raise ValueError(f'Extração retornou excecao ou formato inesperado: {saida_bruta}')
+        raise ValueError('Extração retornou um formato inesperado.')
 
     return registros
 
@@ -296,6 +335,7 @@ def principal() -> None:
         logging.error('TESS_AGENT_ID e TESS_WORKSPACE_ID precisam ser numeros inteiros validos no seu .env.')
         raise SystemExit(1)
 
+    obter_indice_edi = lru_cache(maxsize=1)(carregar_indice_edi)
     itens_processados = []
     num_arquivo = 0
     num_pagina = 0
@@ -316,6 +356,7 @@ def principal() -> None:
                 for num_pagina, img_bytes in enumerate(extrair_paginas(caminho), start=1):
                     registros = chamar_agente_tess(img_bytes, agente_id, sessao)
                     for ordem_canhoto, reg in enumerate(registros, start=1):
+                        reg, _ = resolver_data_com_edi(reg, obter_indice_edi)
                         classificar(reg)
                         origem = f'{caminho.name} | pagina {num_pagina} | canhoto {ordem_canhoto}'
                         itens_processados.append((origem, reg))
