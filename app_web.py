@@ -17,6 +17,7 @@ from werkzeug.utils import secure_filename
 from canhotos import (
     TempoLeituraTessEsgotado,
     chamar_agente_tess,
+    descrever_consulta_edi,
     exportar_para_excel,
     extrair_paginas,
 )
@@ -92,9 +93,9 @@ def _gerar_relatorio(caminhos: list[Path], saida: Path) -> None:
                         ),
                     )
                 for ordem, registro in enumerate(registros, start=1):
-                    registro, _ = resolver_data_com_edi(registro, obter_indice_edi)
+                    registro, consultou = resolver_data_com_edi(registro, obter_indice_edi)
                     origem = f'{caminho.name} | pagina {pagina} | canhoto {ordem}'
-                    itens.append((origem, registro))
+                    itens.append((origem, registro, descrever_consulta_edi(registro, consultou)))
     exportar_para_excel(itens, saida)
 
 

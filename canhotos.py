@@ -64,6 +64,15 @@ def classificar(registro: dict) -> int:
     return 0
 
 
+def descrever_consulta_edi(registro: dict, consultou: bool) -> str:
+    """Texto da coluna 'Consulta EDI' do relatório."""
+    if not consultou:
+        return 'Não consultado'
+    if registro.get('data'):
+        return 'Consultado - data confirmada'
+    return 'Consultado - sem correspondência'
+
+
 def preparar_imagem(imagem: Image.Image) -> bytes:
     """Aplica correcao EXIF, verifica resolucao e desinclinacao suave em 300 DPI."""
     if imagem.width * imagem.height > LIMITE_PIXELS:
@@ -218,9 +227,11 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
     aba.title = 'Canhotos'
 
     blocos = [[], [], []]
-    for origem, reg in itens:
+    for item in itens:
+        origem, reg = item[0], item[1]
+        edi = item[2] if len(item) > 2 else 'Não consultado'
         categoria = classificar(reg)
-        blocos[categoria].append((origem, reg))
+        blocos[categoria].append((origem, reg, edi))
 
     borda_fina = Side(style='thin', color='B0B0B0')
     borda_padrao = Border(left=borda_fina, right=borda_fina, top=borda_fina, bottom=borda_fina)
@@ -239,7 +250,11 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
         ('Canhotos analisados:', len(itens)),
         ('Canhotos ok:', len(blocos[0])),
         ('Canhoto a validar:', len(blocos[1])),
-        ('Canhotos com Informação faltante:', len(blocos[2]))
+        ('Canhotos com Informação faltante:', len(blocos[2])),
+        (
+            'Canhotos consultados no EDI:',
+            sum(1 for bloco in blocos for _, _, edi in bloco if edi != 'Não consultado'),
+        ),
     ]
 
     for idx, (rotulo, valor) in enumerate(rotulos_resumo, start=2):
@@ -252,16 +267,16 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
     linha_atual = 8
 
     # 2. Blocos de Canhotos
-    nomes_colunas = ('Nota fiscal', 'Série', 'Data Entrega', 'Assinado')
+    nomes_colunas = ('Nota fiscal', 'Série', 'Data Entrega', 'Assinado', 'Consulta EDI')
 
     for titulo_bloco, lista_canhotos in zip(GRUPOS, blocos):
         # Cabecalho do grupo
-        aba.merge_cells(start_row=linha_atual, start_column=1, end_row=linha_atual, end_column=4)
+        aba.merge_cells(start_row=linha_atual, start_column=1, end_row=linha_atual, end_column=5)
         celula_titulo = aba.cell(row=linha_atual, column=1, value=titulo_bloco)
         celula_titulo.font = Font(bold=True, size=11)
         celula_titulo.alignment = Alignment(horizontal='center', vertical='center')
         celula_titulo.fill = cor_cabecalho
-        for col in range(1, 5):
+        for col in range(1, 6):
             aba.cell(row=linha_atual, column=col).border = borda_padrao
         linha_atual += 1
 
@@ -276,18 +291,19 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
 
         # Linhas de dados
         if not lista_canhotos:
-            for col_idx in range(1, 5):
+            for col_idx in range(1, 6):
                 c = aba.cell(row=linha_atual, column=col_idx, value='-')
                 c.alignment = Alignment(horizontal='center')
                 c.border = borda_padrao
             linha_atual += 1
         else:
-            for origem, reg in lista_canhotos:
+            for origem, reg, edi in lista_canhotos:
                 valores = [
                     reg['numero_nf'] if reg['numero_nf'] is not None else 'A validar',
                     reg['serie'] if reg['serie'] is not None else 'A validar',
                     reg['data'] if reg['data'] not in ('', None) else ('Em branco' if reg['data'] == '' else 'A validar'),
-                    'Sim' if reg['assinado'] is True else ('Não' if reg['assinado'] is False else 'A validar')
+                    'Sim' if reg['assinado'] is True else ('Não' if reg['assinado'] is False else 'A validar'),
+                    edi,
                 ]
                 for col_idx, val in enumerate(valores, start=1):
                     c = aba.cell(row=linha_atual, column=col_idx, value=val)
@@ -300,7 +316,7 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
         linha_atual += 2
 
     # Ajuste de larguras das colunas
-    larguras = {'A': 32, 'B': 16, 'C': 20, 'D': 16}
+    larguras = {'A': 32, 'B': 16, 'C': 20, 'D': 16, 'E': 34}
     for col_letra, largura in larguras.items():
         aba.column_dimensions[col_letra].width = largura
 
@@ -356,10 +372,10 @@ def principal() -> None:
                 for num_pagina, img_bytes in enumerate(extrair_paginas(caminho), start=1):
                     registros = chamar_agente_tess(img_bytes, agente_id, sessao)
                     for ordem_canhoto, reg in enumerate(registros, start=1):
-                        reg, _ = resolver_data_com_edi(reg, obter_indice_edi)
+                        reg, consultou = resolver_data_com_edi(reg, obter_indice_edi)
                         classificar(reg)
                         origem = f'{caminho.name} | pagina {num_pagina} | canhoto {ordem_canhoto}'
-                        itens_processados.append((origem, reg))
+                        itens_processados.append((origem, reg, descrever_consulta_edi(reg, consultou)))
 
         exportar_para_excel(itens_processados, args.output)
         print(f'Processamento concluido com sucesso! Planilha gerada em: {args.output}')
