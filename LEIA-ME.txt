@@ -2,14 +2,19 @@ ENTREGA FEITA — EXTRAÇÃO EXCEL PARA SAP
 ========================================
 
 O QUE ESTE PACOTE FAZ
-- Painel local para envio de comprovantes de entrega.
-- Aceita PDF, PNG e JPG/JPEG: até 5 arquivos, 12 MB por arquivo e 10 páginas por PDF.
-- Envia as páginas ao agente Tess já integrado ao projeto-base.
-- Consulta a base EDI configurada, quando disponível.
-- Mantém registros extraídos, campos revisados e bytes das páginas no SQLite local.
-- Permite abrir cada item que precisa de validação, visualizar a página inteira, corrigir a data e salvar a revisão.
-- Gera o relatório completo e a planilha somente com canhotos completos.
-- Disponibiliza cada Excel em download separado e, opcionalmente, ambos em um ZIP.
+- Painel local para envio de comprovantes de entrega em PDF, PNG ou JPG/JPEG.
+- Aceita até 5 arquivos por envio, 12 MB por arquivo e 10 páginas por PDF.
+- Envia as páginas ao agente Tess já integrado ao projeto-base e consulta a base EDI configurada, quando disponível.
+- Guarda no SQLite os canhotos processados, páginas necessárias à revisão, correções e vínculo com o lote de upload.
+- Exibe o total recebido/processado, registros revisados, pendências de validação e informações faltantes.
+- Lista os campos ausentes ou não confirmados identificados pela classificação existente do agente.
+- Permite exportar dois arquivos Excel de cada lote ou dois arquivos consolidados com todos os lotes. O ZIP é opcional em cada modalidade.
+- Mantém a captura móvel com QR code e o modo Wi-Fi no Windows.
+
+O QUE SIGNIFICA “INFORMAÇÃO FALTANTE”
+O painel só conhece documentos enviados. Não existe no projeto uma base externa de manifestos ou de canhotos esperados para comparar com os uploads. Assim, “faltante” se refere a campos incompletos de um canhoto recebido, não a documentos que deveriam ter sido enviados.
+
+A classificação do agente marca como informação faltante data vazia e/ou assinatura ausente ou não confirmada. Campos ilegíveis ou duvidosos continuam na lista “Revisões”. O total processado representa canhotos extraídos de arquivos que chegaram por upload.
 
 REQUISITOS
 - Python 3.10 ou superior.
@@ -22,6 +27,15 @@ PRIMEIRO USO NO WINDOWS
 2. Abra o arquivo .env criado pelo inicializador e preencha TESS_API_KEY, TESS_AGENT_ID e TESS_WORKSPACE_ID. Não compartilhe esse arquivo.
 3. Opcional: configure EDI_CAMINHO com o caminho completo da sua base Excel.
 4. Dê duplo clique em iniciar.bat. O script instala as dependências numa pasta .venv isolada e abre http://127.0.0.1:5000.
+
+MODO CELULAR (WINDOWS)
+1. Deixe o computador e o celular conectados à mesma rede Wi-Fi privada.
+2. Depois da instalação inicial, encerre o painel local e execute iniciar-celular.bat.
+3. No computador, abra o terminal como indicado e execute ipconfig para localizar o IPv4 da rede Wi-Fi.
+4. Abra http://IP-DO-PC:5000 no navegador do computador (substitua pelo endereço IPv4 real). O QR code exibido apontará para esse mesmo IP.
+5. Leia o QR code com o celular. Toque em Tirar foto; o navegador abrirá a câmera traseira quando disponível. Confira a imagem e envie para análise.
+
+O modo celular escuta em 0.0.0.0 e permite acesso somente a quem alcançar a máquina pela rede. Use apenas em Wi-Fi privado confiável, pare o servidor com Ctrl+C quando terminar e não encaminhe a porta para a internet. Alguns firewalls podem pedir autorização para o Python na rede privada. No Linux/macOS, use HOST=0.0.0.0 bash iniciar.sh e abra o painel pelo IP local do computador.
 
 PRIMEIRO USO NO LINUX OU macOS
 1. Extraia o ZIP e preencha o arquivo .env (o script cria uma cópia inicial de .env.example).
@@ -36,26 +50,31 @@ TESS_WORKSPACE_ID=id_numerico_do_workspace
 
 EDI_CAMINHO é opcional. Sem uma base EDI acessível, o sistema mantém os casos ambíguos para validação; ele não inventa datas. A planilha EDI precisa ter as colunas Nº NF-e, Sér e Dt. Confirm. Cliente.
 
-REVISÃO E DADOS LOCAIS
-Os registros extraídos e as revisões ficam no arquivo data/revisoes.sqlite3, criado automaticamente ao iniciar o painel. O banco armazena a origem, o número da página, os campos retornados, a consulta EDI, o estado de validação e os bytes da página renderizada. A imagem apresentada na revisão é a página inteira; o agente Tess existente não retorna coordenadas de recorte.
+LOTES, REVISÕES E DADOS LOCAIS
+Cada envio de um ou mais arquivos cria um lote. Em “Relatórios por lote”, escolha o envio e baixe o relatório completo e a planilha de canhotos completos separadamente. Também é possível baixar os dois Excel daquele lote em ZIP. Na visão geral, os downloads consolidados juntam todos os lotes.
 
-Na lista “Precisam validar”, abra um registro para conferir seus campos e corrigir a data. Informe DD/MM/AAAA ou deixe o campo vazio. Ao salvar, a validação fica vinculada ao registro e os relatórios Excel e ZIP são atualizados. Não apague o banco se quiser conservar histórico e páginas para revisão.
+As revisões permanecem vinculadas ao registro original e, portanto, ao lote correspondente. Ao salvar uma correção, os relatórios consolidados e daquele lote são atualizados. Registros existentes antes da migração segura do banco permanecem disponíveis no consolidado; não são apagados. Esses registros antigos não têm lote atribuído.
+
+Os dados ficam em data/revisoes.sqlite3, criado automaticamente ao iniciar o painel. O banco contém a origem, página, campos extraídos, consulta EDI, estado de validação e bytes da página renderizada. A imagem da revisão mostra a página inteira; o agente Tess existente não retorna coordenadas de recorte.
+
+Na lista “Revisões”, abra um registro para conferir seus campos e corrigir a data. Informe DD/MM/AAAA ou deixe o campo vazio.
 
 ARQUIVOS GERADOS
-- relatorio_canhotos.xlsx — resumo geral, grupos de classificação, consulta EDI e origem do documento/página em comentários da célula.
-- canhotos_ok.xlsx — somente canhotos completos, com Nota Fiscal, Série e Data de Entrega.
-- relatorios_canhotos.zip — cópia dos dois Excel, sem outros arquivos.
-Os três arquivos ficam no diretório data e podem ser baixados separadamente ou juntos pela tela inicial. As correções salvas são incluídas nas exportações seguintes.
+- relatorio_canhotos.xlsx — todos os registros consolidados, classificação e consulta EDI.
+- canhotos_ok.xlsx — somente canhotos completos consolidados.
+- relatorios_canhotos.zip — os dois Excel consolidados.
+- lote_<ID>_relatorio_canhotos.xlsx — relatório completo daquele lote.
+- lote_<ID>_canhotos_ok.xlsx — canhotos completos daquele lote.
+- lote_<ID>_relatorios_canhotos.zip — os dois Excel daquele lote.
 
-IMPORTANTE SOBRE A RESTRIÇÃO A JSON
-Este pacote não requer arquivos de configuração .json nem usa arquivos JSON para o fluxo entre o navegador e o painel. O protocolo interno da API Tess e o agente original usam JSON para troca máquina-a-máquina. Essa parte é exigida pela API existente e não precisa ser configurada manualmente no seu computador.
+Os arquivos gerados ficam no diretório data (ou no caminho definido por ENTREGA_DATA_DIR). Os arquivos por lote podem ser recriados a partir dos registros persistidos.
 
 PRIVACIDADE E SEGURANÇA
 - O servidor local escuta somente em 127.0.0.1 por padrão.
 - O banco SQLite e os relatórios são gravados localmente em data (ou no caminho definido por ENTREGA_DATA_DIR).
 - Os documentos de entrada são temporários durante a análise; a página renderizada é conservada no SQLite para revisão.
-- Nunca inclua sua chave da Tess no ZIP ou no repositório. O arquivo .env é excluído do pacote.
+- Nunca inclua sua chave da Tess no ZIP. O arquivo .env é excluído do pacote.
 - Feche o terminal para encerrar o servidor.
 
 GITHUB
-O pacote foi preparado com base nos módulos do repositório Entrega-Feita-. Ele não envia alterações ao GitHub. Faça uma cópia de segurança do seu projeto antes de substituir arquivos e integre os arquivos manualmente na sua cópia de trabalho se desejar atualizar o repositório.
+Este pacote não envia alterações ao GitHub. Faça uma cópia de segurança do seu projeto antes de substituir arquivos e integre os arquivos manualmente na sua cópia de trabalho se desejar atualizar o repositório.

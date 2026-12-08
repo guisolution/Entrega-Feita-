@@ -11,7 +11,7 @@ app = criar_app()
 @app.get('/manus-routes.json')
 def manifest_rotas():
     """Manifesto de página única gerado em memória para o Preview do site."""
-    conteudo = '{"routes":[{"path":"/","title":"Extração Excel para SAP"}]}'
+    conteudo = '{"routes":[{"path":"/","title":"Extração Excel para SAP"},{"path":"/mobile","title":"Captura de canhoto"}]}'
     return Response(conteudo, content_type='application/json; charset=utf-8')
 
 
