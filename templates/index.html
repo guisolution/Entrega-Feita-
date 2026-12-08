@@ -1,98 +1,38 @@
 <!doctype html>
 <html lang="pt-BR">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#102b3f">
-  <meta name="description" content="Painel de processamento e validação de comprovantes de entrega para exportação ao SAP.">
-  <title>Entrega Feita | Extração para SAP</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102b3f"><meta name="description" content="Painel local de comprovantes de entrega para SAP.">
+  <title>Entrega Feita | Extração para SAP</title><link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
-<body>
-  <div class="app-shell">
-    <aside class="sidebar" aria-label="Navegação principal">
-      <a class="brand" href="#inicio" aria-label="Entrega Feita — Início">
-        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40"><path d="M20 3.5 35 12v16L20 36.5 5 28V12L20 3.5Z"/><path d="m12.5 20.5 5 5 10-11"/></svg></span>
-        <span class="brand-copy"><strong>entrega<span>feita</span></strong><small>OPERAÇÕES LOGÍSTICAS</small></span>
-      </a>
-      <div class="workspace-label">WORKSPACE</div>
-      <nav class="main-nav">
-        <button class="nav-link active" data-view="overview"><span class="nav-icon">▦</span><span>Visão geral</span></button>
-        <button class="nav-link" data-view="process"><span class="nav-icon">⇧</span><span>Processar documentos</span><span class="nav-chevron">›</span></button>
-        <button class="nav-link" data-view="records"><span class="nav-icon">▤</span><span>Canhotos</span><span class="nav-count" id="navReviewCount">0</span></button>
-        <button class="nav-link" data-view="reports"><span class="nav-icon">▧</span><span>Relatórios Excel</span></button>
-      </nav>
-      <div class="sidebar-bottom">
-        <div class="help-card"><span class="help-icon">?</span><div><strong>Precisa de ajuda?</strong><small>Consulte o guia de operação</small></div><span class="nav-chevron">↗</span></div>
-        <div class="profile"><div class="avatar">EF</div><div class="profile-copy"><strong>Operações</strong><small>Workspace local</small></div><span class="profile-menu">•••</span></div>
+<body><div class="app-shell">
+  <aside class="sidebar" aria-label="Navegação principal">
+    <a class="brand" href="/" aria-label="Entrega Feita — Início"><span class="brand-mark" aria-hidden="true">✓</span><span class="brand-copy"><strong>entrega<span>feita</span></strong><small>OPERAÇÕES LOGÍSTICAS</small></span></a>
+    <div class="workspace-label">WORKSPACE</div><nav class="main-nav"><a class="nav-link active" href="/"><span class="nav-icon">▦</span><span>Visão geral</span></a><a class="nav-link" href="/revisoes"><span class="nav-icon">⌕</span><span>Precisam validar</span><span class="nav-count">{{ contagens.validar }}</span></a><a class="nav-link" href="#relatorios"><span class="nav-icon">▧</span><span>Relatórios Excel</span></a></nav>
+    <div class="sidebar-bottom"><div class="help-card"><span class="help-icon">?</span><div><strong>Dados locais</strong><small>Revisões guardadas no dispositivo</small></div></div></div>
+  </aside>
+  <div class="main-column"><header class="topbar"><div class="breadcrumbs"><span>Operações</span><span class="crumb-sep">/</span><strong>Visão geral</strong></div><span class="connection"><i></i> Sistema pronto</span></header>
+    <main class="page-content"><section class="view active" aria-labelledby="pageTitle">
+      <div class="page-heading"><div><div class="eyebrow">CENTRAL DE DOCUMENTOS</div><h1 id="pageTitle">Extração Excel para SAP</h1><p class="page-subtitle">Envie comprovantes, revise os campos incertos e baixe suas planilhas.</p></div></div>
+      <div class="info-banner"><span class="banner-symbol">↗</span><div><strong>Envio, revisão e exportação em um só lugar</strong><p>O agente analisa cada página e consulta a base EDI quando aplicável. A revisão mostra a página inteira do documento.</p></div></div>
+      <div class="section-heading"><div><h2>Resumo dos registros</h2><p>Totais dos documentos mantidos localmente.</p></div><span class="period-label"><span class="period-dot"></span> Persistido no dispositivo</span></div>
+      <div class="metrics-grid">
+        <article class="metric-card metric-blue"><div class="metric-top"><span>Canhotos analisados</span><span class="metric-icon">▤</span></div><div class="metric-value">{{ contagens.total }}</div><div class="metric-foot"><span class="metric-note">Todos os registros processados</span></div></article>
+        <article class="metric-card metric-green"><div class="metric-top"><span>Canhotos realizados</span><span class="metric-icon">✓</span></div><div class="metric-value">{{ contagens.ok }}</div><div class="metric-foot"><span class="metric-note">Completos e prontos para SAP</span></div></article>
+        <a class="metric-card metric-amber metric-link" href="/revisoes"><div class="metric-top"><span>Precisam validar</span><span class="metric-icon">⌕</span></div><div class="metric-value">{{ contagens.validar }}</div><div class="metric-foot"><span class="metric-note">Clique para abrir revisão</span></div></a>
+        <article class="metric-card metric-red"><div class="metric-top"><span>Informação faltante</span><span class="metric-icon">!</span></div><div class="metric-value">{{ contagens.faltantes }}</div><div class="metric-foot"><span class="metric-note">Data ou assinatura ausente</span></div></article>
       </div>
-    </aside>
-
-    <div class="main-column">
-      <header class="topbar">
-        <div class="breadcrumbs"><span>Operações</span><span class="crumb-sep">/</span><strong id="breadcrumbCurrent">Visão geral</strong></div>
-        <div class="topbar-actions"><span class="connection"><i></i> Sistema pronto</span><span class="topbar-divider"></span><button class="icon-button" aria-label="Notificações">♧<b></b></button><div class="avatar avatar-small">EF</div></div>
-      </header>
-
-      <main class="page-content">
-        <section class="view active" id="view-overview" aria-labelledby="pageTitle">
-          <div class="page-heading"><div><div class="eyebrow">CENTRAL DE DOCUMENTOS</div><h1 id="pageTitle">Extração Excel para SAP</h1><p class="page-subtitle">Transforme comprovantes de entrega em dados prontos para conferência e integração.</p></div><button class="button button-primary" data-go="process"><span class="button-icon">＋</span> Novo processamento</button></div>
-          <div class="info-banner"><span class="banner-symbol">↗</span><div><strong>Fluxo de canhotos em um só lugar</strong><p>Envie PDFs ou imagens. A agente analisa cada canhoto, consulta a base EDI quando aplicável e prepara duas planilhas Excel.</p></div><button class="banner-close" aria-label="Fechar aviso">×</button></div>
-
-          <div class="section-heading"><div><h2>Resumo desta sessão</h2><p>Os indicadores são atualizados após cada processamento.</p></div><span class="period-label"><span class="period-dot"></span> Sessão atual</span></div>
-          <div class="metrics-grid">
-            <article class="metric-card metric-blue"><div class="metric-top"><span>Canhotos analisados</span><span class="metric-icon">▤</span></div><div class="metric-value" id="metricTotal">0</div><div class="metric-foot"><span class="metric-note">Documentos processados nesta sessão</span></div></article>
-            <article class="metric-card metric-green"><div class="metric-top"><span>Canhotos realizados</span><span class="metric-icon">✓</span></div><div class="metric-value" id="metricOk">0</div><div class="metric-foot"><span class="status-dot green-dot"></span><span class="metric-note">Completos e prontos para SAP</span></div></article>
-            <article class="metric-card metric-amber"><div class="metric-top"><span>Precisam validar</span><span class="metric-icon">⌕</span></div><div class="metric-value" id="metricValidate">0</div><div class="metric-foot"><span class="status-dot amber-dot"></span><span class="metric-note">Leitura ambígua ou incerta</span></div></article>
-            <article class="metric-card metric-red"><div class="metric-top"><span>Informação faltante</span><span class="metric-icon">!</span></div><div class="metric-value" id="metricMissing">0</div><div class="metric-foot"><span class="status-dot red-dot"></span><span class="metric-note">Data ou assinatura ausente</span></div></article>
-          </div>
-
-          <div class="dashboard-grid">
-            <section class="panel panel-upload"><div class="panel-heading"><div><h2>Iniciar processamento</h2><p>Adicione comprovantes para análise</p></div><span class="step-label">ETAPA 01</span></div>
-              <button class="dropzone" id="dropzone" type="button"><span class="upload-icon"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 21V5m0 0-6 6m6-6 6 6M6 19v7h20v-7"/></svg></span><strong>Arraste seus arquivos para cá</strong><span>ou <u>selecione do computador</u></span><small>PDF, PNG ou JPG · até 5 arquivos · 12 MB por arquivo</small></button>
-              <input id="fileInput" class="visually-hidden" type="file" multiple accept=".pdf,.png,.jpg,.jpeg">
-              <div id="fileList" class="file-list" aria-live="polite"><div class="empty-files">Nenhum arquivo adicionado.</div></div>
-              <div class="upload-footer"><span id="selectionHint">Até 5 documentos por lote</span><button class="button button-primary" id="processButton" disabled><span class="button-icon">✦</span> Analisar documentos</button></div>
-              <p class="form-error" id="formError" role="alert"></p><div class="process-status" id="processStatus" role="status" aria-live="polite"></div>
-            </section>
-
-            <section class="panel panel-breakdown"><div class="panel-heading"><div><h2>Visão dos resultados</h2><p>Distribuição dos canhotos processados</p></div><span class="subtle-icon">◌</span></div>
-              <div class="breakdown-total"><strong id="breakdownTotal">0</strong><span>canhotos analisados</span></div>
-              <div class="progress-track" aria-label="Distribuição dos resultados"><span class="progress-ok" id="barOk"></span><span class="progress-validate" id="barValidate"></span><span class="progress-missing" id="barMissing"></span></div>
-              <div class="legend-list"><div><span class="legend-label"><i class="legend-dot dot-ok"></i> Realizados</span><strong id="legendOk">0</strong></div><div><span class="legend-label"><i class="legend-dot dot-validate"></i> A validar</span><strong id="legendValidate">0</strong></div><div><span class="legend-label"><i class="legend-dot dot-missing"></i> Informação faltante</span><strong id="legendMissing">0</strong></div></div>
-              <button class="text-button" data-go="records">Ver resumo de canhotos <span>→</span></button>
-            </section>
-          </div>
-
-          <section class="panel recent-panel"><div class="panel-heading"><div><h2>Documentos desta sessão</h2><p>Arquivos enviados e estado do lote</p></div><button class="text-button" data-go="process">Ver processamento <span>→</span></button></div>
-            <div class="table-wrap"><table><thead><tr><th>DOCUMENTO</th><th>TIPO</th><th>ENVIADO</th><th>ESTADO</th><th></th></tr></thead><tbody id="recentTable"><tr><td colspan="5" class="table-empty">Ainda não há documentos nesta sessão. Inicie um processamento para começar.</td></tr></tbody></table></div>
-          </section>
-          <footer class="page-footer"><span>Entrega Feita <span class="footer-dot">·</span> Painel local de operações</span><span>Dados processados nesta sessão não são armazenados pelo painel.</span></footer>
+      <div class="dashboard-grid">
+        <section class="panel panel-upload"><div class="panel-heading"><div><h2>Adicionar comprovantes</h2><p>PDFs e imagens para análise</p></div><span class="step-label">UPLOAD</span></div>
+          <button class="dropzone" id="dropzone" type="button"><span class="upload-icon">⇧</span><strong>Arraste os arquivos para cá</strong><span>ou <u>selecione do computador</u></span><small>PDF, PNG ou JPG · até {{ limite_arquivos }} arquivos · {{ limite_mb }} MB por arquivo · {{ limite_paginas }} páginas por PDF</small></button>
+          <input id="fileInput" class="visually-hidden" type="file" multiple accept=".pdf,.png,.jpg,.jpeg"><div id="fileList" class="file-list" aria-live="polite"><div class="empty-files">Nenhum arquivo adicionado.</div></div>
+          <div class="upload-footer"><span id="selectionHint">Até {{ limite_arquivos }} documentos por lote</span><button class="button button-primary" id="processButton" disabled><span class="button-icon">✦</span> Analisar documentos</button></div><p class="form-error" id="formError" role="alert"></p><div class="process-status" id="processStatus" role="status" aria-live="polite"></div>
         </section>
-
-        <section class="view" id="view-process" aria-labelledby="processTitle"><div class="page-heading"><div><div class="eyebrow">ANÁLISE DE DOCUMENTOS</div><h1 id="processTitle">Processar documentos</h1><p class="page-subtitle">Envie os comprovantes e acompanhe o resultado da extração.</p></div><span class="secure-label"><span>⌑</span> Processamento seguro</span></div>
-          <div class="dashboard-grid process-grid"><section class="panel panel-upload"><div class="panel-heading"><div><h2>Adicionar arquivos</h2><p>PDFs e imagens dos comprovantes de entrega</p></div></div><button class="dropzone dropzone-large" id="dropzoneAlt" type="button"><span class="upload-icon"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 21V5m0 0-6 6m6-6 6 6M6 19v7h20v-7"/></svg></span><strong>Arraste seus arquivos para cá</strong><span>ou <u>selecione do computador</u></span><small>PDF, PNG ou JPG · até 5 arquivos · 12 MB por arquivo</small></button><div id="fileListAlt" class="file-list" aria-live="polite"><div class="empty-files">Nenhum arquivo adicionado.</div></div><div class="upload-footer"><span id="selectionHintAlt">Até 5 documentos por lote</span><button class="button button-primary" id="processButtonAlt" disabled><span class="button-icon">✦</span> Analisar documentos</button></div><p class="form-error" id="formErrorAlt" role="alert"></p><div class="process-status" id="processStatusAlt" role="status" aria-live="polite"></div></section>
-          <aside class="panel preview-panel"><div class="panel-heading"><div><h2>Pré-visualização</h2><p>Confira o documento selecionado</p></div></div><div class="preview-frame" id="previewFrame"><div class="preview-empty"><span>▧</span><strong>Nenhum documento selecionado</strong><small>A pré-visualização aparecerá aqui</small></div></div><div class="preview-caption" id="previewCaption">Visualização local do arquivo original</div></aside></div>
-          <section class="panel process-note"><div class="note-icon">i</div><div><strong>Como funciona a validação</strong><p>Campos ambíguos ficam marcados para conferência; dados ausentes são separados dos que precisam de validação. O relatório completo registra a origem e a página do canhoto para facilitar a revisão manual.</p></div></section>
-          <footer class="page-footer"><span>Entrega Feita <span class="footer-dot">·</span> Painel local de operações</span><span>Arquivos enviados diretamente ao agente configurado no servidor local.</span></footer>
-        </section>
-
-        <section class="view" id="view-records" aria-labelledby="recordsTitle"><div class="page-heading"><div><div class="eyebrow">ACOMPANHAMENTO</div><h1 id="recordsTitle">Canhotos</h1><p class="page-subtitle">Resumo das classificações retornadas pela agente.</p></div><button class="button button-secondary" data-go="reports">Ver relatórios Excel <span>→</span></button></div>
-          <div class="metrics-grid metrics-compact"><article class="metric-card metric-green"><div class="metric-top"><span>Realizados</span><span class="metric-icon">✓</span></div><div class="metric-value" id="recordsOk">0</div><div class="metric-foot"><span class="metric-note">Canhotos completos</span></div></article><article class="metric-card metric-amber"><div class="metric-top"><span>Precisam validar</span><span class="metric-icon">⌕</span></div><div class="metric-value" id="recordsValidate">0</div><div class="metric-foot"><span class="metric-note">Leitura incerta</span></div></article><article class="metric-card metric-red"><div class="metric-top"><span>Informação faltante</span><span class="metric-icon">!</span></div><div class="metric-value" id="recordsMissing">0</div><div class="metric-foot"><span class="metric-note">Data ou assinatura ausente</span></div></article></div>
-          <section class="panel records-panel"><div class="panel-heading"><div><h2>Resumo por documento</h2><p>As linhas extraídas, origem e classificação individual estão no Excel completo.</p></div><span class="session-pill">Sessão atual</span></div><div class="table-wrap"><table><thead><tr><th>DOCUMENTO</th><th>ARQUIVO</th><th>ESTADO DO LOTE</th></tr></thead><tbody id="recordsTable"><tr><td colspan="3" class="table-empty">Nenhum resultado para exibir. Envie documentos para começar.</td></tr></tbody></table></div><div class="records-callout"><span>ⓘ</span><p>O agente existente retorna os campos e a classificação, mas não fornece coordenadas de recorte. Para localizar cada canhoto a validar, use a origem e a página anotadas no relatório completo.</p></div></section>
-          <footer class="page-footer"><span>Entrega Feita <span class="footer-dot">·</span> Painel local de operações</span><span>Resumo temporário da sessão atual.</span></footer>
-        </section>
-
-        <section class="view" id="view-reports" aria-labelledby="reportsTitle"><div class="page-heading"><div><div class="eyebrow">EXPORTAÇÃO DE DADOS</div><h1 id="reportsTitle">Relatórios Excel</h1><p class="page-subtitle">Planilhas organizadas para conferência e integração com o SAP.</p></div><span class="secure-label"><span>▣</span> Formato .xlsx</span></div>
-          <div class="report-cards"><article class="panel report-card"><div class="report-file-icon icon-complete">▦</div><div class="report-content"><span class="report-kicker">RELATÓRIO PRINCIPAL</span><h2>Relatório completo de canhotos</h2><p>Resumo geral, registros separados em três grupos e resultado da consulta EDI.</p><div class="report-chips"><span>Realizados</span><span>A validar</span><span>Informação faltante</span></div><small>relatorio_canhotos.xlsx</small></div><div class="report-status">Incluído no pacote ZIP</div></article><article class="panel report-card"><div class="report-file-icon icon-ok">✓</div><div class="report-content"><span class="report-kicker">PRONTO PARA SAP</span><h2>Canhotos realizados</h2><p>Somente canhotos completos, com nota fiscal, série e data de entrega.</p><div class="report-chips"><span>Nota fiscal</span><span>Série</span><span>Data de entrega</span></div><small>canhotos_ok.xlsx</small></div><div class="report-status">Incluído no pacote ZIP</div></article></div>
-          <section class="panel export-panel"><div class="export-icon">⇩</div><div><h2>Baixar os dois relatórios</h2><p>Após processar um lote, baixe o pacote ZIP com as duas planilhas Excel.</p></div><button class="button button-primary" id="downloadLatest" disabled><span class="button-icon">⇩</span> Baixar pacote ZIP</button></section>
-          <section class="panel process-note"><div class="note-icon">i</div><div><strong>Estrutura pronta para integração</strong><p>A planilha de realizados contém NF, série e data de entrega. O relatório completo mantém os comentários de origem para auditoria e conferência operacional.</p></div></section>
-          <footer class="page-footer"><span>Entrega Feita <span class="footer-dot">·</span> Painel local de operações</span><span>Exportações geradas durante o processamento do lote.</span></footer>
-        </section>
-      </main>
-    </div>
+        <aside class="panel preview-panel"><div class="panel-heading"><div><h2>Pré-visualização</h2><p>Confira o primeiro documento selecionado</p></div></div><div class="preview-frame" id="previewFrame"><div class="preview-empty"><span>▧</span><strong>Nenhum documento selecionado</strong><small>A pré-visualização aparecerá aqui</small></div></div><div class="preview-caption" id="previewCaption">Visualização local do arquivo original</div></aside>
+      </div>
+      <section class="panel process-note"><div class="note-icon">i</div><div><strong>Sobre a validação</strong><p>A agente não fornece coordenadas de recorte. Por isso, a revisão apresenta a página inteira de origem junto aos campos extraídos; você pode corrigir a data ou deixá-la em branco.</p></div></section>
+      <section class="panel reports-panel" id="relatorios"><div class="panel-heading"><div><h2>Relatórios Excel</h2><p>Os arquivos refletem os registros e correções salvos.</p></div></div><div class="report-downloads"><a class="button button-secondary" href="/download/relatorio_canhotos.xlsx">⇩ Relatório completo</a><a class="button button-secondary" href="/download/canhotos_ok.xlsx">⇩ Canhotos realizados</a><a class="button button-primary" href="/download/relatorios_canhotos.zip">⇩ Baixar ambos em ZIP</a></div></section>
+      <footer class="page-footer"><span>Entrega Feita · Painel local de operações</span><span>Registros e páginas são mantidos localmente no SQLite.</span></footer>
+    </section></main>
   </div>
-  <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
-</body>
-</html>
+</div><div class="toast" id="toast" role="status" aria-live="polite"></div><script src="{{ url_for('static', filename='app.js') }}" defer></script></body></html>
