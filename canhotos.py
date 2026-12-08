@@ -244,10 +244,8 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
         resposta_item = consulta.json()
         saida_bruta = resposta_item.get('output') or ''
 
-    print('SAIDA BRUTA TESS:', repr(saida_bruta[:500]))
     texto_limpo = saida_bruta.strip()
     if not texto_limpo:
-        print('RESPOSTA COMPLETA TESS (VAZIA):', json.dumps(corpo, ensure_ascii=False)[:1000])
         raise RuntimeError(
             f"Agente Tess retornou saída vazia (status={resposta_item.get('status')}, "
             f"erro={resposta_item.get('error') or resposta_item.get('message')})"

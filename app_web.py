@@ -1,5 +1,5 @@
-import base64
 import os
+import zipfile
 from collections.abc import Iterator
 from functools import lru_cache
 from io import BytesIO
@@ -9,9 +9,7 @@ from tempfile import TemporaryDirectory
 import pypdfium2 as pdfium
 import requests
 from dotenv import load_dotenv
-from flask import (
-    Flask, Response, abort, current_app, jsonify, render_template, request, send_file,
-)
+from flask import Flask, Response, abort, current_app, render_template, request, send_file
 from PIL import Image
 from werkzeug.utils import secure_filename
 
@@ -19,6 +17,7 @@ from canhotos import (
     TempoLeituraTessEsgotado,
     caminho_saida_ok,
     chamar_agente_tess,
+    classificar,
     descrever_consulta_edi,
     exportar_canhotos_ok_para_excel,
     exportar_para_excel,
@@ -35,7 +34,6 @@ FORMATOS_IMAGEM = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG'}
 EXTENSOES = ('.pdf', *FORMATOS_IMAGEM)
 NOME_RELATORIO = 'relatorio_canhotos.xlsx'
 NOME_CANHOTOS_OK = 'canhotos_ok.xlsx'
-MIME_EXCEL = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 ERROS_DOCUMENTO = (OSError, ValueError, Image.DecompressionBombError, pdfium.PdfiumError)
 
 
@@ -61,7 +59,7 @@ def _paginas(caminho: Path) -> Iterator[bytes]:
 
 def _gerar_relatorio(
     caminhos: list[Path], saida: Path, saida_ok: Path | None = None,
-) -> None:
+) -> dict[str, int]:
     chave_api = os.getenv('TESS_API_KEY', '').strip()
     try:
         agente_id = int(os.getenv('TESS_AGENT_ID', ''))
@@ -84,7 +82,6 @@ def _gerar_relatorio(
             for pagina, imagem in enumerate(_paginas(caminho), start=1):
                 try:
                     registros = chamar_agente_tess(imagem, agente_id, sessao)
-                    print('JSON BRUTO TESS:', registros)
                 except TempoLeituraTessEsgotado as erro:
                     current_app.logger.warning(
                         'Tempo de leitura da Tess esgotado: etapa=%s '
@@ -107,16 +104,20 @@ def _gerar_relatorio(
     destino_ok = saida_ok or caminho_saida_ok(saida)
     exportar_para_excel(itens, saida)
     exportar_canhotos_ok_para_excel(itens, destino_ok)
+    categorias = [classificar(registro) for _, registro in itens]
+    return {
+        'total': len(categorias),
+        'ok': categorias.count(0),
+        'validar': categorias.count(1),
+        'faltantes': categorias.count(2),
+    }
 
 
 def criar_app() -> Flask:
     """Cria o servidor local de upload e download de relatórios."""
     load_dotenv(Path(__file__).with_name('.env'), override=True)
     app = Flask(__name__)
-    app.config.update(
-        MAX_CONTENT_LENGTH=LIMITE_ARQUIVOS * LIMITE_BYTES + MARGEM_MULTIPART,
-        TRUSTED_HOSTS=['127.0.0.1', 'localhost'],
-    )
+    app.config.update(MAX_CONTENT_LENGTH=LIMITE_ARQUIVOS * LIMITE_BYTES + MARGEM_MULTIPART)
 
     @app.get('/')
     def inicio() -> str:
@@ -165,36 +166,27 @@ def criar_app() -> Flask:
                     abort(422, description='Documento inválido no lote.')
                 caminhos.append(caminho)
             try:
-                _gerar_relatorio(caminhos, saida, saida_ok)
+                contagens = _gerar_relatorio(caminhos, saida, saida_ok)
             except (requests.RequestException, RuntimeError, ValueError, KeyError, IndexError, TypeError) as erro:
-                import traceback
-                traceback.print_exc()
                 # Respostas da Tess podem conter dados do documento. Não registre o corpo.
                 app.logger.warning('Falha ao gerar relatório: %s', type(erro).__name__)
                 abort(502, description='Não foi possível gerar o relatório com a Tess.')
             bytes_relatorio = saida.read_bytes()
             bytes_ok = saida_ok.read_bytes()
+            pacote = BytesIO()
+            with zipfile.ZipFile(pacote, mode='w', compression=zipfile.ZIP_DEFLATED) as arquivo_zip:
+                arquivo_zip.writestr(NOME_RELATORIO, bytes_relatorio)
+                arquivo_zip.writestr(NOME_CANHOTOS_OK, bytes_ok)
 
-        if 'application/json' in request.headers.get('Accept', ''):
-            resposta = jsonify({
-                'arquivos': [
-                    {
-                        'nome': NOME_RELATORIO,
-                        'conteudo_base64': base64.b64encode(bytes_relatorio).decode('ascii'),
-                    },
-                    {
-                        'nome': NOME_CANHOTOS_OK,
-                        'conteudo_base64': base64.b64encode(bytes_ok).decode('ascii'),
-                    },
-                ],
-            })
-            resposta.headers['Cache-Control'] = 'no-store'
-            resposta.headers['X-Content-Type-Options'] = 'nosniff'
-            return resposta
-
-        relatorio = BytesIO(bytes_relatorio)
-        resposta = send_file(relatorio, mimetype=MIME_EXCEL, as_attachment=True,
-                             download_name=NOME_RELATORIO)
+        pacote.seek(0)
+        resposta = send_file(
+            pacote, mimetype='application/zip', as_attachment=True,
+            download_name='relatorios_canhotos.zip',
+        )
+        resposta.headers['X-Canhotos-Total'] = str(contagens['total'])
+        resposta.headers['X-Canhotos-OK'] = str(contagens['ok'])
+        resposta.headers['X-Canhotos-Validar'] = str(contagens['validar'])
+        resposta.headers['X-Canhotos-Faltantes'] = str(contagens['faltantes'])
         resposta.headers['Cache-Control'] = 'no-store'
         resposta.headers['X-Content-Type-Options'] = 'nosniff'
         return resposta

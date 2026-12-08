@@ -1,0 +1,55 @@
+ENTREGA FEITA — EXTRAÇÃO EXCEL PARA SAP
+========================================
+
+O QUE ESTE PACOTE FAZ
+- Painel empresarial em português para envio de comprovantes de entrega.
+- Aceita PDF, PNG e JPG/JPEG: até 5 arquivos, 12 MB por arquivo e 10 páginas por PDF.
+- Envia os documentos ao agente Tess já integrado ao projeto-base.
+- Consulta a base EDI configurada, quando disponível.
+- Gera o relatório completo (resumo + realizados + a validar + informação faltante) e a planilha somente com canhotos completos.
+- Entrega os dois arquivos Excel juntos em relatorios_canhotos.zip.
+
+REQUISITOS
+- Python 3.10 ou superior.
+- Acesso à internet na primeira instalação das dependências e para acessar a API Tess.
+- Chave da API Tess e os IDs do agente e do workspace.
+- Opcionalmente, uma planilha EDI local em formato Excel.
+
+PRIMEIRO USO NO WINDOWS
+1. Extraia o ZIP em uma pasta que você possa editar.
+2. Abra o arquivo .env criado pelo inicializador e preencha TESS_API_KEY, TESS_AGENT_ID e TESS_WORKSPACE_ID. Não compartilhe esse arquivo.
+3. Opcional: configure EDI_CAMINHO com o caminho completo da sua base Excel.
+4. Dê duplo clique em iniciar.bat. O script instala as dependências numa pasta .venv isolada e abre http://127.0.0.1:5000.
+
+PRIMEIRO USO NO LINUX OU macOS
+1. Extraia o ZIP e preencha o arquivo .env (o script cria uma cópia inicial de .env.example).
+2. No terminal, entre na pasta e execute: bash iniciar.sh
+3. Abra http://127.0.0.1:5000.
+
+CONFIGURAÇÃO DO AGENTE
+O .env deve conter estas três variáveis, usando os valores verdadeiros da sua conta:
+TESS_API_KEY=sua_chave
+TESS_AGENT_ID=id_numerico_do_agente
+TESS_WORKSPACE_ID=id_numerico_do_workspace
+
+EDI_CAMINHO é opcional. Sem uma base EDI acessível, o sistema mantém os casos ambíguos para validação; ele não inventa datas. A planilha EDI precisa ter as colunas Nº NF-e, Sér e Dt. Confirm. Cliente.
+
+ARQUIVOS GERADOS
+- relatorio_canhotos.xlsx — resumo geral, grupos de classificação, consulta EDI e origem do documento/página em comentários da célula.
+- canhotos_ok.xlsx — somente canhotos completos, com Nota Fiscal, Série e Data de Entrega.
+Essas duas planilhas vêm dentro do ZIP baixado pelo painel. Os dados de extração detalhados estão nas planilhas; o painel mantém apenas os totais da sessão no navegador.
+
+IMPORTANTE SOBRE A RESTRIÇÃO A JSON
+Este pacote não requer arquivos de configuração .json nem troca dados em JSON entre o navegador e o painel; o download é um arquivo ZIP comum. O protocolo interno da API Tess e o agente original usam JSON para troca máquina-a-máquina. Essa parte é exigida pela API existente e não precisa ser configurada manualmente no seu computador.
+
+VALIDAÇÃO E RECORTES
+A classificação do projeto-base diferencia canhotos completos, campos que precisam ser validados e informação ausente. O agente existente não retorna coordenadas de recorte; por isso a interface não desenha um retângulo sobre um canhoto específico. Para localizar o registro, consulte a origem e a página registradas no relatório completo e confira o documento original.
+
+PRIVACIDADE E SEGURANÇA
+- O servidor local escuta somente em 127.0.0.1 por padrão.
+- Os documentos são mantidos temporariamente durante a análise e não são salvos numa pasta de histórico pelo painel.
+- Nunca inclua sua chave da Tess no ZIP ou no repositório. O arquivo .env já está listado no .gitignore.
+- Feche o terminal para encerrar o servidor.
+
+GITHUB
+O pacote foi preparado com base nos módulos do repositório Entrega-Feita-. Ele não envia alterações ao GitHub. Faça uma cópia de segurança do seu projeto antes de substituir arquivos e integre os arquivos manualmente na sua cópia de trabalho se desejar atualizar o repositório.
