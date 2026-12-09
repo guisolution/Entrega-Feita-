@@ -173,7 +173,8 @@ def criar_app() -> Flask:
 
     @app.get('/qrcode.png')
     def qrcode_png() -> Response:
-        imagem = qrcode.make(request.url_root.rstrip('/') + url_for('mobile'))
+        base = os.getenv('PUBLIC_URL') or request.url_root
+        imagem = qrcode.make(base.rstrip('/') + url_for('mobile'))
         saida = BytesIO()
         imagem.save(saida, format='PNG')
         saida.seek(0)
