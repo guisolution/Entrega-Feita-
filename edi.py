@@ -1,9 +1,13 @@
+"""Carregamento da planilha EDI e resolução/desempate de datas de canhotos."""
+
 import logging
 import os
 import re
 from collections.abc import Callable
+from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 from openpyxl import load_workbook
@@ -11,8 +15,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 logger = logging.getLogger(__name__)
 
-# Caminho padrao informado pelo time; pode ser trocado pela variavel EDI_CAMINHO no .env.
-CAMINHO_EDI_PADRAO = r'C:\Users\guilherme.inocencio\Downloads\canhotos_web\01 - Base EDI\01 - BASE EDI.xlsx'
+# Caminho padrão relativo ao projeto; pode ser sobrescrito por EDI_CAMINHO no .env.
+CAMINHO_EDI_PADRAO = str(Path(__file__).with_name('data') / '01 - BASE EDI.xlsx')
 COLUNA_NF = 'Nº NF-e'
 COLUNA_SERIE = 'Sér'
 COLUNA_DATA = 'Dt. Confirm. Cliente'
@@ -25,13 +29,14 @@ PADRAO_DATA_PARCIAL = re.compile(
 PADRAO_IDENTIFICADOR = re.compile(r'[0-9]{1,32}')
 MINIMO_CANDIDATAS = 1
 MAXIMO_CANDIDATAS = 4
+ERROS_LEITURA_EDI = (OSError, ValueError, BadZipFile, InvalidFileException, ParseError)
 
 IndiceEdi = dict[tuple[int, int], set[date]]
 PadraoData = tuple[int, int | None, int | None]
 
 
 def _converter_data_edi(valor: object) -> date | None:
-    """Converte a celula da base (texto ou data do Excel) em date; None se invalida."""
+    """Converte a célula da base (texto ou data do Excel) em date; None se inválida."""
     if isinstance(valor, datetime):
         return valor.date()
     if isinstance(valor, date):
@@ -46,55 +51,56 @@ def _converter_data_edi(valor: object) -> date | None:
 
 
 def _inteiro_ou_none(valor: object) -> int | None:
-    # A base grava a NF com zeros a esquerda ('000106383'); comparar como inteiro evita falso negativo.
+    # A base grava a NF com zeros à esquerda ('000106383'); comparar como inteiro evita falso negativo.
     texto = str(valor if valor is not None else '').strip()
     return int(texto) if PADRAO_IDENTIFICADOR.fullmatch(texto) else None
 
 
 def carregar_indice_edi(caminho: Path | None = None) -> IndiceEdi:
     """Reúne as datas de todas as abas válidas por (NF, série)."""
-    caminho = caminho or Path(os.getenv('EDI_CAMINHO', CAMINHO_EDI_PADRAO))
+    if caminho is None:
+        caminho_env = os.getenv('EDI_CAMINHO', '').strip().strip('"').strip("'")
+        caminho = Path(caminho_env) if caminho_env else Path(CAMINHO_EDI_PADRAO)
+
     indice: IndiceEdi = {}
     try:
         # read_only evita carregar todas as linhas do Excel de uma vez.
-        livro = load_workbook(caminho, read_only=True, data_only=True)
-    except (OSError, ValueError, BadZipFile, InvalidFileException) as erro:
+        livro_aberto = load_workbook(caminho, read_only=True, data_only=True)
+        with closing(livro_aberto) as livro:
+            for aba in livro.worksheets:
+                linhas = aba.iter_rows(values_only=True)
+                cabecalho = next(linhas, None) or ()
+                # Tolera espaços sobrando nos nomes das colunas.
+                cabecalho = tuple(str(c).strip() if c is not None else '' for c in cabecalho)
+                try:
+                    pos_nf, pos_serie, pos_data = (
+                        cabecalho.index(coluna)
+                        for coluna in (COLUNA_NF, COLUNA_SERIE, COLUNA_DATA)
+                    )
+                except ValueError:
+                    logger.warning(
+                        'Aba %r da base EDI sem as colunas esperadas; aba ignorada.',
+                        aba.title,
+                    )
+                    continue
+
+                ultima_posicao = max(pos_nf, pos_serie, pos_data)
+                for linha in linhas:
+                    if len(linha) <= ultima_posicao:
+                        continue
+                    nf = _inteiro_ou_none(linha[pos_nf])
+                    serie = _inteiro_ou_none(linha[pos_serie])
+                    data = _converter_data_edi(linha[pos_data])
+                    if nf is not None and serie is not None and data is not None:
+                        # Repetição idêntica entre abas não torna a consulta ambígua.
+                        indice.setdefault((nf, serie), set()).add(data)
+    except ERROS_LEITURA_EDI as erro:
         logger.warning(
             'Base EDI indisponível (%s); canhotos duvidosos seguem para validação.',
             type(erro).__name__,
         )
-        return indice
+        return {}
 
-    try:
-        for aba in livro.worksheets:
-            linhas = aba.iter_rows(values_only=True)
-            cabecalho = next(linhas, None) or ()
-            # Tolera espacos sobrando nos nomes das colunas.
-            cabecalho = tuple(str(c).strip() if c is not None else '' for c in cabecalho)
-            try:
-                pos_nf, pos_serie, pos_data = (
-                    cabecalho.index(coluna)
-                    for coluna in (COLUNA_NF, COLUNA_SERIE, COLUNA_DATA)
-                )
-            except ValueError:
-                logger.warning(
-                    'Aba %r da base EDI sem as colunas esperadas; aba ignorada.',
-                    aba.title,
-                )
-                continue
-
-            ultima_posicao = max(pos_nf, pos_serie, pos_data)
-            for linha in linhas:
-                if len(linha) <= ultima_posicao:
-                    continue
-                nf = _inteiro_ou_none(linha[pos_nf])
-                serie = _inteiro_ou_none(linha[pos_serie])
-                data = _converter_data_edi(linha[pos_data])
-                if nf is not None and serie is not None and data is not None:
-                    # Repetição idêntica entre abas não torna a consulta ambígua.
-                    indice.setdefault((nf, serie), set()).add(data)
-    finally:
-        livro.close()
     return indice
 
 

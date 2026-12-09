@@ -1,3 +1,5 @@
+"""Testes unitários de resolução e desempate de datas via base EDI."""
+
 from datetime import date
 from pathlib import Path
 from unittest.mock import Mock
@@ -26,14 +28,17 @@ def registro() -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize(('datas_edi', 'data_esperada'), [
-    ({DIA_14}, '14/08/2026'),
-    ({DIA_19}, '19/08/2026'),
-    ({DIA_14, DIA_29}, '14/08/2026'),
-    ({DIA_14, DIA_19}, None),
-    ({DIA_29}, None),
-    (set(), None),
-])
+@pytest.mark.parametrize(
+    ('datas_edi', 'data_esperada'),
+    [
+        ({DIA_14}, '14/08/2026'),
+        ({DIA_19}, '19/08/2026'),
+        ({DIA_14, DIA_29}, '14/08/2026'),
+        ({DIA_14, DIA_19}, None),
+        ({DIA_29}, None),
+        (set(), None),
+    ],
+)
 def test_seleciona_apenas_correspondencia_unica(
     registro: dict[str, object], datas_edi: set[date], data_esperada: str | None,
 ) -> None:
@@ -50,20 +55,22 @@ def test_seleciona_apenas_correspondencia_unica(
     assert classificar(resultado) == (0 if data_esperada else 1)
 
 
-@pytest.mark.parametrize(('data_lida', 'data_esperada', 'grupo'), [
-    ('19/08/2026', '19/08/2026', 0),
-    ('', '', 2),
-    (None, None, 1),
-    ('19/08', None, 1),
-    ('19/??', None, 1),
-    ('19/??/2026', None, 1),
-    ('19/08/????', None, 1),
-    ('31/02/2026', None, 1),
-    ('texto inválido', None, 1),
-])
-def test_nao_consulta_sem_duvida_visual_no_dia(
-    registro: dict[str, object], data_lida: str | None,
-    data_esperada: str | None, grupo: int,
+@pytest.mark.parametrize(
+    ('data_lida', 'data_esperada', 'grupo'),
+    [
+        ('19/08/2026', '19/08/2026', 0),
+        ('', '', 2),
+        (None, None, 1),
+        ('??/08/2026', None, 1),
+        ('31/02/2026', None, 1),
+        ('texto inválido', None, 1),
+    ],
+)
+def test_nao_consulta_sem_padrao_parcial_ou_candidatas_validas(
+    registro: dict[str, object],
+    data_lida: str | None,
+    data_esperada: str | None,
+    grupo: int,
 ) -> None:
     registro.pop('candidatas')
     registro['data'] = data_lida
@@ -77,14 +84,41 @@ def test_nao_consulta_sem_duvida_visual_no_dia(
     assert classificar(resultado) == grupo
 
 
-@pytest.mark.parametrize('candidatas', [
-    [], ['14/08/2026'], ['14/08/2026', '14/08/2026'],
-    ['14/08/2026', '31/08/2026', '32/08/2026'],
-    ['14/08/2026', '19/09/2026'], ['14/08/2026', '19/08/2025'],
-    ['14/08/2026', '2026-08-19'], ['14/08/2026', None],
-    ['14/08/2026', '15/08/2026', '16/08/2026', '17/08/2026', '19/08/2026'],
-    '14/08/2026', {'leitura': '14/08/2026'},
-])
+@pytest.mark.parametrize('data_parcial', ['19/08', '19/??', '19/??/2026', '19/08/????'])
+def test_consulta_edi_para_data_parcial_com_dia_legivel(
+    registro: dict[str, object], data_parcial: str,
+) -> None:
+    registro.pop('candidatas')
+    registro['data'] = data_parcial
+
+    carregar_ok = Mock(return_value={NF_SERIE: {DIA_19}})
+    resolvido, consultou = resolver_data_com_edi(registro, carregar_ok)
+    carregar_ok.assert_called_once_with()
+    assert consultou is True
+    assert resolvido['data'] == '19/08/2026'
+    assert classificar(resolvido) == 0
+
+    carregar_sem_match = Mock(return_value={NF_SERIE: {DIA_14}})
+    nao_resolvido, consultou_2 = resolver_data_com_edi(registro, carregar_sem_match)
+    carregar_sem_match.assert_called_once_with()
+    assert consultou_2 is True
+    assert nao_resolvido['data'] is None
+    assert classificar(nao_resolvido) == 1
+
+
+@pytest.mark.parametrize(
+    'candidatas',
+    [
+        [],
+        ['14/08/2026', '14/08/2026'],
+        ['14/08/2026', '31/08/2026', '32/08/2026'],
+        ['14/08/2026', '2026-08-19'],
+        ['14/08/2026', None],
+        ['14/08/2026', '15/08/2026', '16/08/2026', '17/08/2026', '19/08/2026'],
+        '14/08/2026',
+        {'leitura': '14/08/2026'},
+    ],
+)
 def test_rejeita_lista_de_candidatas_fora_do_contrato(
     registro: dict[str, object], candidatas: object,
 ) -> None:
@@ -98,9 +132,36 @@ def test_rejeita_lista_de_candidatas_fora_do_contrato(
     assert resultado['data'] is None
 
 
-@pytest.mark.parametrize(('campo', 'valor'), [
-    ('numero_nf', None), ('serie', None), ('numero_nf', '²'), ('serie', '<3>'),
-])
+@pytest.mark.parametrize(
+    'candidatas',
+    [
+        ['14/08/2026'],
+        ['14/08/2026', '19/09/2026'],
+        ['14/08/2026', '19/08/2025'],
+    ],
+)
+def test_aceita_candidatas_validas_com_uma_opcao_ou_mes_ano_distintos(
+    registro: dict[str, object], candidatas: list[str],
+) -> None:
+    registro['candidatas'] = candidatas
+    carregar = Mock(return_value={NF_SERIE: {DIA_14}})
+
+    resultado, consultou = resolver_data_com_edi(registro, carregar)
+
+    carregar.assert_called_once_with()
+    assert consultou is True
+    assert resultado['data'] == '14/08/2026'
+
+
+@pytest.mark.parametrize(
+    ('campo', 'valor'),
+    [
+        ('numero_nf', None),
+        ('serie', None),
+        ('numero_nf', '²'),
+        ('serie', '<3>'),
+    ],
+)
 def test_nao_consulta_quando_nf_ou_serie_nao_e_valida(
     registro: dict[str, object], campo: str, valor: str | None,
 ) -> None:
