@@ -23,7 +23,7 @@ CHAVES = ('numero_nf', 'serie', 'data', 'assinado')
 CHAVES_OPCIONAIS = ('consulta_edi',)
 API_BASE = 'https://api.tess.im'
 LIMITE_PIXELS = 40_000_000
-TENTATIVAS_PROCESSAMENTO = 30
+TENTATIVAS_PROCESSAMENTO = 150
 ESPERA_SEGUNDOS = 2
 TIMEOUT_UPLOAD = (10, 90)
 TIMEOUT_EXECUCAO = (10, 500)
@@ -190,7 +190,7 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
 
     payload = {
         'file_ids': [file_id],
-        'waitExecution': True,
+        'waitExecution': False,
         'temperature': '0',
         'messages': [{
             'role': 'user',
@@ -236,11 +236,11 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
             break
         time.sleep(ESPERA_SEGUNDOS)
         consulta = sessao.get(
-            f'{API_BASE}/agents/responses/{response_id}',
+            f'{API_BASE}/agent-responses/{response_id}',
             timeout=TIMEOUT_EXECUCAO,
             allow_redirects=False,
         )
-        verificar_resposta(consulta, ETAPA_EXECUCAO)
+        verificar_resposta(consulta, 'consulta do resultado do agente')
         resposta_item = consulta.json()
         saida_bruta = resposta_item.get('output') or ''
 
@@ -357,6 +357,8 @@ def exportar_para_excel(itens: list, caminho_saida: Path) -> None:
                     c.alignment = Alignment(horizontal='center' if col_idx > 1 else 'left')
                     c.border = borda_padrao
                     c.font = Font(size=10)
+                    if col_idx <= 2:
+                        c.number_format = '@'
                 aba.cell(row=linha_atual, column=1).comment = Comment(origem, 'Origem')
                 linha_atual += 1
 
@@ -400,6 +402,8 @@ def exportar_canhotos_ok_para_excel(itens: list, caminho_saida: Path) -> None:
                 celula.alignment = Alignment(horizontal='center' if col_idx > 1 else 'left')
                 celula.border = borda_padrao
                 celula.font = Font(size=10)
+                if col_idx <= 2:
+                    celula.number_format = '@'
             linha_atual += 1
 
     larguras = {'A': 24, 'B': 14, 'C': 20}
@@ -413,6 +417,7 @@ def exportar_canhotos_ok_para_excel(itens: list, caminho_saida: Path) -> None:
 def principal() -> None:
     """Execucao principal via CLI com leitura do .env."""
     load_dotenv()
+    logging.basicConfig(level=logging.INFO)
 
     parser = argparse.ArgumentParser(description='Processador de Canhotos via Agente Tess AI')
     parser.add_argument('arquivos', nargs='+', type=Path, help='Arquivos de imagem (PNG, JPG) ou PDF')
@@ -469,6 +474,7 @@ def principal() -> None:
                 num_pagina = 0
                 for num_pagina, img_bytes in enumerate(extrair_paginas(caminho), start=1):
                     registros = chamar_agente_tess(img_bytes, agente_id, sessao)
+                    logging.warning('BRUTO %s | pagina %s: %s', caminho.name, num_pagina, json.dumps(registros, ensure_ascii=False))
                     for ordem_canhoto, reg in enumerate(registros, start=1):
                         reg, consultou = resolver_data_com_edi(reg, obter_indice_edi)
                         reg['consulta_edi'] = descrever_consulta_edi(reg, consultou)

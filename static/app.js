@@ -62,13 +62,29 @@
     state.processing = true; const files = state.files.slice(); render(); errorNode.textContent = '';
     status.classList.add('loading'); status.textContent = 'A agente está analisando os documentos. Isso pode levar alguns minutos…';
     const form = new FormData(); files.forEach(file => form.append('arquivo', file, file.name));
+    const headers = {'X-Canhotos-Local': '1'};
+    const readError = async (response) => { const message = await response.text(); return message.replace(/<[^>]*>/g, ' ').trim() || `Falha no processamento (${response.status}).`; };
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     try {
-      const response = await fetch('/relatorio', {method: 'POST', body: form, headers: {'X-Canhotos-Local': '1', 'Accept': 'application/zip'}});
-      if (!response.ok) { const message = await response.text(); throw new Error(message.replace(/<[^>]*>/g, ' ').trim() || `Falha no processamento (${response.status}).`); }
-      const archive = URL.createObjectURL(await response.blob());
-      const download = document.createElement('a'); download.href = archive; download.download = 'relatorios_canhotos.zip'; document.body.append(download); download.click(); download.remove(); URL.revokeObjectURL(archive);
+      const start = await fetch('/relatorio/iniciar', {method: 'POST', body: form, headers});
+      if (!start.ok) throw new Error(await readError(start));
+      const {id} = await start.json();
+      let failures = 0;
+      for (;;) {
+        await wait(2000);
+        let job;
+        try {
+          const poll = await fetch(`/relatorio/status/${id}`, {headers, cache: 'no-store'});
+          if (!poll.ok) throw new Error(await readError(poll));
+          job = await poll.json(); failures = 0;
+        } catch (error) { if (++failures >= 5) throw error; continue; }
+        if (job.estado === 'erro') throw new Error(job.mensagem || 'Falha no processamento.');
+        if (job.estado === 'concluido') break;
+        if (job.arquivo) status.textContent = `A agente está analisando: arquivo ${job.arquivo} de ${job.total_arquivos}, página ${job.pagina}…`;
+      }
+      const download = document.createElement('a'); download.href = '/download/relatorios_canhotos.zip'; download.download = 'relatorios_canhotos.zip'; document.body.append(download); download.click(); download.remove();
       status.textContent = 'Análise concluída. Os relatórios estão disponíveis abaixo; revisões foram salvas localmente.';
-      state.files = []; render(); window.location.reload();
+      state.files = []; render(); await wait(800); window.location.reload();
     } catch (error) { status.textContent = ''; errorNode.textContent = error.message || 'Falha de conexão com o servidor local.'; }
     finally { state.processing = false; render(); }
   }

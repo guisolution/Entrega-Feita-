@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,6 +24,7 @@ from flask import (
     Flask,
     Response,
     abort,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -271,6 +273,105 @@ def _consultar_lotes(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+class ErroLote(Exception):
+    """Falha ao processar um lote, com o status HTTP e a mensagem para o usuário."""
+
+    def __init__(self, status: int, descricao: str) -> None:
+        super().__init__(descricao)
+        self.status = status
+        self.descricao = descricao
+
+
+def _executar_lote(
+    logger: Any,
+    data_dir: Path,
+    arquivos: list[tuple[str, str, bytes]],
+    credenciais: tuple[str, int, int],
+    progresso: Any = None,
+) -> None:
+    """Analisa os arquivos na Tess, grava no banco e gera os relatórios.
+
+    ``arquivos`` traz (nome, extensão, conteúdo). Levanta ErroLote em qualquer falha.
+    """
+    chave_api, agente_id, workspace_id = credenciais
+    obter_indice_edi = lru_cache(maxsize=1)(carregar_indice_edi)
+    pendentes: list[tuple[str, int, int, dict[str, Any], bytes]] = []
+    nomes_lote: list[str] = []
+
+    with requests.Session() as sessao:
+        sessao.headers.update(
+            {
+                'Authorization': f'Bearer {chave_api}',
+                'x-workspace-id': str(workspace_id),
+            }
+        )
+        for indice, (nome_arquivo, extensao, conteudo) in enumerate(arquivos, start=1):
+            nomes_lote.append(nome_arquivo)
+            caminho = data_dir / f'.upload-{uuid4().hex}{extensao}'
+            caminho.write_bytes(conteudo)
+            try:
+                _validar_documento(caminho)
+                for pagina_num, imagem in enumerate(_paginas(caminho), start=1):
+                    if progresso:
+                        progresso(indice, len(arquivos), pagina_num)
+                    try:
+                        registros = chamar_agente_tess(imagem, agente_id, sessao)
+                    except TempoLeituraTessEsgotado as erro:
+                        raise ErroLote(
+                            504,
+                            f'A Tess não respondeu a tempo na etapa de {erro.etapa} '
+                            f'(arquivo {indice}, página {pagina_num}).',
+                        ) from None
+                    for ordem, registro in enumerate(registros, start=1):
+                        registro, consultou = resolver_data_com_edi(registro, obter_indice_edi)
+                        registro['consulta_edi'] = descrever_consulta_edi(registro, consultou)
+                        classificar(registro)
+                        origem = f'{nome_arquivo} | pagina {pagina_num} | canhoto {ordem}'
+                        pendentes.append((origem, pagina_num, ordem, registro, imagem))
+            except ErroLote:
+                raise
+            except ERROS_DOCUMENTO:
+                raise ErroLote(422, 'Documento inválido no lote.') from None
+            except (requests.RequestException, RuntimeError, KeyError, IndexError, TypeError) as erro:
+                app.logger.warning("Falha na análise Tess: %s", e, exc_info=True)
+                raise ErroLote(502, 'Não foi possível gerar o relatório com a Tess.') from None
+            finally:
+                caminho.unlink(missing_ok=True)
+
+    try:
+        with _conectar_banco(data_dir) as conn:
+            cur = conn.execute(
+                'INSERT INTO lotes (nome) VALUES (?)',
+                (', '.join(nomes_lote),),
+            )
+            lote_id = cur.lastrowid
+            for origem, pagina_num, ordem, registro, imagem in pendentes:
+                conn.execute(
+                    """INSERT INTO registros (
+                           origem, pagina, ordem, numero_nf, serie, data,
+                           assinado, consulta_edi, pagina_bytes, validado, lote_id
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                    (
+                        origem,
+                        pagina_num,
+                        ordem,
+                        registro['numero_nf'],
+                        registro['serie'],
+                        registro['data'],
+                        None if registro['assinado'] is None else int(registro['assinado']),
+                        registro['consulta_edi'],
+                        imagem,
+                        lote_id,
+                    ),
+                )
+        _gerar_relatorios(data_dir)
+        if lote_id is not None:
+            _gerar_relatorios(data_dir, int(lote_id))
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as erro:
+        app.logger.warning("Falha na análise Tess: %s", e, exc_info=True)
+        raise ErroLote(502, 'Não foi possível gerar o relatório com a Tess.') from None
+
+
 def criar_app() -> Flask:
     """Cria o servidor local de upload, revisão persistente e downloads."""
     load_dotenv(Path(__file__).with_name('.env'), override=True)
@@ -442,12 +543,12 @@ def criar_app() -> Flask:
             conditional=True,
         )
 
-    @app.post('/relatorio')
-    def processar() -> Response:
+    def _ler_requisicao() -> tuple[list[tuple[str, str, bytes]], tuple[str, int, int]]:
+        """Valida cabeçalho, arquivos e configuração da Tess; aborta com o status HTTP."""
         if request.headers.get('X-Canhotos-Local') != '1':
             abort(403)
-        arquivos = request.files.getlist('arquivo')
-        if not 1 <= len(arquivos) <= LIMITE_ARQUIVOS:
+        recebidos = request.files.getlist('arquivo')
+        if not 1 <= len(recebidos) <= LIMITE_ARQUIVOS:
             abort(400, description='Quantidade de arquivos fora do limite.')
 
         chave_api = os.getenv('TESS_API_KEY', '').strip()
@@ -459,93 +560,21 @@ def criar_app() -> Flask:
         if not chave_api or min(agente_id, workspace_id) < 1:
             abort(503, description='Confira a configuração da Tess no arquivo .env.')
 
-        obter_indice_edi = lru_cache(maxsize=1)(carregar_indice_edi)
-        pendentes: list[tuple[str, int, int, dict[str, Any], bytes]] = []
-        nomes_lote: list[str] = []
+        arquivos: list[tuple[str, str, bytes]] = []
+        for indice, arquivo in enumerate(recebidos, start=1):
+            nome = Path(secure_filename(arquivo.filename or ''))
+            extensao = nome.suffix.lower()
+            if extensao not in EXTENSOES:
+                abort(415, description='Envie um PDF, PNG ou JPEG.')
+            conteudo = arquivo.stream.read(LIMITE_BYTES + 1)
+            if not conteudo:
+                abort(400, description='O arquivo está vazio.')
+            if len(conteudo) > LIMITE_BYTES:
+                abort(413)
+            arquivos.append((nome.name or f'arquivo_{indice}{extensao}', extensao, conteudo))
+        return arquivos, (chave_api, agente_id, workspace_id)
 
-        with requests.Session() as sessao:
-            sessao.headers.update(
-                {
-                    'Authorization': f'Bearer {chave_api}',
-                    'x-workspace-id': str(workspace_id),
-                }
-            )
-            for indice, arquivo in enumerate(arquivos, start=1):
-                nome_seguro = secure_filename(arquivo.filename or '')
-                nome = Path(nome_seguro)
-                extensao = nome.suffix.lower()
-                if extensao not in EXTENSOES:
-                    abort(415, description='Envie um PDF, PNG ou JPEG.')
-
-                conteudo = arquivo.stream.read(LIMITE_BYTES + 1)
-                if not conteudo:
-                    abort(400, description='O arquivo está vazio.')
-                if len(conteudo) > LIMITE_BYTES:
-                    abort(413)
-
-                nomes_lote.append(nome.name or f'arquivo_{indice}{extensao}')
-                caminho = data_dir / f'.upload-{uuid4().hex}{extensao}'
-                caminho.write_bytes(conteudo)
-                try:
-                    _validar_documento(caminho)
-                    for pagina_num, imagem in enumerate(_paginas(caminho), start=1):
-                        try:
-                            registros = chamar_agente_tess(imagem, agente_id, sessao)
-                        except TempoLeituraTessEsgotado as erro:
-                            abort(
-                                504,
-                                description=(
-                                    f'A Tess não respondeu a tempo na etapa de {erro.etapa} '
-                                    f'(arquivo {indice}, página {pagina_num}).'
-                                ),
-                            )
-                        for ordem, registro in enumerate(registros, start=1):
-                            registro, consultou = resolver_data_com_edi(registro, obter_indice_edi)
-                            registro['consulta_edi'] = descrever_consulta_edi(registro, consultou)
-                            classificar(registro)
-                            origem = f'{nome.name} | pagina {pagina_num} | canhoto {ordem}'
-                            pendentes.append((origem, pagina_num, ordem, registro, imagem))
-                except ERROS_DOCUMENTO:
-                    abort(422, description='Documento inválido no lote.')
-                except (requests.RequestException, RuntimeError, KeyError, IndexError, TypeError) as erro:
-                    app.logger.warning('Falha na análise Tess: %s', type(erro).__name__)
-                    abort(502, description='Não foi possível gerar o relatório com a Tess.')
-                finally:
-                    caminho.unlink(missing_ok=True)
-
-        try:
-            with _conectar_banco(data_dir) as conn:
-                cur = conn.execute(
-                    'INSERT INTO lotes (nome) VALUES (?)',
-                    (', '.join(nomes_lote),),
-                )
-                lote_id = cur.lastrowid
-                for origem, pagina_num, ordem, registro, imagem in pendentes:
-                    conn.execute(
-                        """INSERT INTO registros (
-                               origem, pagina, ordem, numero_nf, serie, data,
-                               assinado, consulta_edi, pagina_bytes, validado, lote_id
-                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
-                        (
-                            origem,
-                            pagina_num,
-                            ordem,
-                            registro['numero_nf'],
-                            registro['serie'],
-                            registro['data'],
-                            None if registro['assinado'] is None else int(registro['assinado']),
-                            registro['consulta_edi'],
-                            imagem,
-                            lote_id,
-                        ),
-                    )
-            _gerar_relatorios(data_dir)
-            if lote_id is not None:
-                _gerar_relatorios(data_dir, int(lote_id))
-        except (sqlite3.Error, OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as erro:
-            app.logger.warning('Falha ao gerar relatório: %s', type(erro).__name__)
-            abort(502, description='Não foi possível gerar o relatório com a Tess.')
-
+    def _enviar_pacote() -> Response:
         contagens = _contagens(data_dir)
         pacote = send_file(
             data_dir / NOME_ZIP,
@@ -560,5 +589,64 @@ def criar_app() -> Flask:
         pacote.headers['Cache-Control'] = 'no-store'
         pacote.headers['X-Content-Type-Options'] = 'nosniff'
         return pacote
+
+    @app.post('/relatorio')
+    def processar() -> Response:
+        arquivos, credenciais = _ler_requisicao()
+        try:
+            _executar_lote(app.logger, data_dir, arquivos, credenciais)
+        except ErroLote as erro:
+            abort(erro.status, description=erro.descricao)
+        return _enviar_pacote()
+
+    trabalhos: dict[str, dict[str, Any]] = {}
+    trava_trabalhos = threading.Lock()
+
+    def _rodar_trabalho(trabalho_id: str, arquivos: list[tuple[str, str, bytes]], credenciais: tuple[str, int, int]) -> None:
+        def progresso(arquivo: int, total: int, pagina: int) -> None:
+            with trava_trabalhos:
+                trabalhos[trabalho_id].update(arquivo=arquivo, total_arquivos=total, pagina=pagina)
+
+        try:
+            _executar_lote(app.logger, data_dir, arquivos, credenciais, progresso)
+            resultado: dict[str, Any] = {'estado': 'concluido'}
+        except ErroLote as erro:
+            resultado = {'estado': 'erro', 'mensagem': erro.descricao, 'status': erro.status}
+        except Exception as erro:  # noqa: BLE001 - a thread nunca pode morrer sem avisar a tela
+            app.logger.warning("Falha na análise Tess: %s", e, exc_info=True)
+            resultado = {'estado': 'erro', 'mensagem': 'Falha inesperada ao processar o lote.', 'status': 500}
+        with trava_trabalhos:
+            trabalhos[trabalho_id].update(resultado)
+
+    @app.post('/relatorio/iniciar')
+    def iniciar_relatorio() -> Response:
+        arquivos, credenciais = _ler_requisicao()
+        with trava_trabalhos:
+            if any(t['estado'] == 'processando' for t in trabalhos.values()):
+                abort(409, description='Já existe um lote em análise. Aguarde terminar.')
+            trabalho_id = uuid4().hex
+            trabalhos[trabalho_id] = {
+                'estado': 'processando', 'arquivo': 0,
+                'total_arquivos': len(arquivos), 'pagina': 0,
+            }
+        threading.Thread(
+            target=_rodar_trabalho, args=(trabalho_id, arquivos, credenciais), daemon=True,
+        ).start()
+        resposta = jsonify({'id': trabalho_id})
+        resposta.status_code = 202
+        resposta.headers['Cache-Control'] = 'no-store'
+        return resposta
+
+    @app.get('/relatorio/status/<trabalho_id>')
+    def status_relatorio(trabalho_id: str) -> Response:
+        if request.headers.get('X-Canhotos-Local') != '1':
+            abort(403)
+        with trava_trabalhos:
+            trabalho = trabalhos.get(trabalho_id)
+            if trabalho is None:
+                abort(404)
+            resposta = jsonify(dict(trabalho))
+        resposta.headers['Cache-Control'] = 'no-store'
+        return resposta
 
     return app
