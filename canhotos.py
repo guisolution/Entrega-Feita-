@@ -25,6 +25,8 @@ API_BASE = 'https://api.tess.im'
 LIMITE_PIXELS = 40_000_000
 TENTATIVAS_PROCESSAMENTO = 150
 ESPERA_SEGUNDOS = 2
+TENTATIVAS_429 = 6
+ESPERA_MAXIMA_429 = 60
 TIMEOUT_UPLOAD = (10, 90)
 TIMEOUT_EXECUCAO = (10, 500)
 ETAPA_UPLOAD = "upload"
@@ -152,6 +154,33 @@ class TempoLeituraTessEsgotado(requests.exceptions.ReadTimeout):
         super().__init__(f'Tess: limite de leitura de {limite_segundos}s em {etapa}.')
 
 
+def _espera_429(resposta: requests.Response, tentativa: int) -> float:
+    """Tempo indicado pela Tess (cabeçalho ou corpo); sem ele, 2, 4, 8... segundos."""
+    valor = resposta.headers.get('Retry-After')
+    if valor is None:
+        try:
+            valor = resposta.json().get('retry_after')
+        except (ValueError, AttributeError):
+            valor = None
+    try:
+        espera = float(valor)
+    except (TypeError, ValueError):
+        espera = 2.0 ** tentativa
+    return min(max(espera, 1.0), ESPERA_MAXIMA_429)
+
+
+def _com_espera_429(requisitar, etapa: str) -> requests.Response:
+    """Repete a requisição enquanto a Tess responder 429 (limite de requisições)."""
+    for tentativa in range(1, TENTATIVAS_429 + 1):
+        resposta = requisitar()
+        if resposta.status_code != 429 or tentativa == TENTATIVAS_429:
+            break
+        espera = _espera_429(resposta, tentativa)
+        logging.warning('Tess: HTTP 429 em %s; nova tentativa em %.0fs', etapa, espera)
+        time.sleep(espera)
+    return resposta
+
+
 def _post_tess(
     sessao: requests.Session,
     endereco: str,
@@ -161,8 +190,11 @@ def _post_tess(
     **opcoes: object,
 ) -> requests.Response:
     try:
-        return sessao.post(
-            endereco, timeout=timeout, allow_redirects=False, **opcoes
+        return _com_espera_429(
+            lambda: sessao.post(
+                endereco, timeout=timeout, allow_redirects=False, **opcoes
+            ),
+            etapa,
         )
     except requests.exceptions.ReadTimeout:
         # A Tess pode ter recebido o POST mesmo sem responder a tempo.
@@ -235,10 +267,13 @@ def chamar_agente_tess(imagem_bytes: bytes, agente_id: int, sessao: requests.Ses
         if not response_id:
             break
         time.sleep(ESPERA_SEGUNDOS)
-        consulta = sessao.get(
-            f'{API_BASE}/agent-responses/{response_id}',
-            timeout=TIMEOUT_EXECUCAO,
-            allow_redirects=False,
+        consulta = _com_espera_429(
+            lambda: sessao.get(
+                f'{API_BASE}/agent-responses/{response_id}',
+                timeout=TIMEOUT_EXECUCAO,
+                allow_redirects=False,
+            ),
+            'consulta do resultado do agente',
         )
         verificar_resposta(consulta, 'consulta do resultado do agente')
         resposta_item = consulta.json()

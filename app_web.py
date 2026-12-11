@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -330,10 +331,19 @@ def _executar_lote(
                         pendentes.append((origem, pagina_num, ordem, registro, imagem))
             except ErroLote:
                 raise
+            except (requests.RequestException, json.JSONDecodeError) as erro:
+                # Antes de ERROS_DOCUMENTO: estas classes herdam de OSError/ValueError.
+                logger.warning('Falha na análise Tess: %s', erro, exc_info=True)
+                raise ErroLote(502, 'Não foi possível gerar o relatório com a Tess.') from None
             except ERROS_DOCUMENTO:
                 raise ErroLote(422, 'Documento inválido no lote.') from None
-            except (requests.RequestException, RuntimeError, KeyError, IndexError, TypeError) as erro:
-                app.logger.warning("Falha na análise Tess: %s", e, exc_info=True)
+            except (RuntimeError, KeyError, IndexError, TypeError) as erro:
+                logger.warning('Falha na análise Tess: %s', erro, exc_info=True)
+                if 'HTTP 429' in str(erro):
+                    raise ErroLote(
+                        429,
+                        'A Tess recusou por excesso de requisições. Aguarde alguns minutos e tente de novo.',
+                    ) from None
                 raise ErroLote(502, 'Não foi possível gerar o relatório com a Tess.') from None
             finally:
                 caminho.unlink(missing_ok=True)
@@ -368,7 +378,7 @@ def _executar_lote(
         if lote_id is not None:
             _gerar_relatorios(data_dir, int(lote_id))
     except (sqlite3.Error, OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as erro:
-        app.logger.warning("Falha na análise Tess: %s", e, exc_info=True)
+        logger.warning('Falha ao gravar o lote ou gerar relatórios: %s', erro, exc_info=True)
         raise ErroLote(502, 'Não foi possível gerar o relatório com a Tess.') from None
 
 
@@ -613,7 +623,7 @@ def criar_app() -> Flask:
         except ErroLote as erro:
             resultado = {'estado': 'erro', 'mensagem': erro.descricao, 'status': erro.status}
         except Exception as erro:  # noqa: BLE001 - a thread nunca pode morrer sem avisar a tela
-            app.logger.warning("Falha na análise Tess: %s", e, exc_info=True)
+            app.logger.warning('Falha inesperada no lote: %s', erro, exc_info=True)
             resultado = {'estado': 'erro', 'mensagem': 'Falha inesperada ao processar o lote.', 'status': 500}
         with trava_trabalhos:
             trabalhos[trabalho_id].update(resultado)
