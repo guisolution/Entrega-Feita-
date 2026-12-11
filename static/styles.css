@@ -15,3 +15,43 @@
 /* Navegação e listas de lotes/campos ausentes */
 .main-nav .nav-link{min-height:43px}.main-nav .nav-link>span:nth-child(2){line-height:1.25}.records-panel td{white-space:normal;vertical-align:middle}.records-panel .report-downloads{margin:0;min-width:390px}.records-panel .report-downloads .button{height:34px;padding:0 10px;font-size:10px}.info-banner p{line-height:1.6}.metric-red.metric-link:hover{box-shadow:0 7px 20px #102b3f12}
 @media(max-width:800px){.sidebar{overflow-y:auto}.nav-link{min-width:48px}.main-column>.review-page{padding-top:22px}.records-panel .report-downloads{min-width:360px}}
+
+/* Controles de rotação na tela de revisão */
+.image-toolbar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.image-toolbar .button {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 11px;
+}
+
+.image-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: #f7f9fa;
+    border: 1px solid #e6ebef;
+    border-radius: 6px;
+    min-height: 450px;
+    padding: 12px;
+    margin-top: 16px;
+}
+
+.image-stage .full-page-image {
+    margin-top: 0;
+    border: 0;
+    border-radius: 0;
+    max-width: 100%;
+    max-height: 75vh;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    transition: transform 0.25s ease;
+    transform-origin: center center;
+}

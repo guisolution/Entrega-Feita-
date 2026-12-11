@@ -149,6 +149,24 @@ def _paginas(caminho: Path) -> Iterator[bytes]:
         abort(422, description='Confira o formato, a resolução e o limite de páginas.')
 
 
+def _rotacionar_pagina_bytes(imagem_bytes: bytes, angulo_horario: int) -> bytes:
+    """Rotaciona os bytes PNG da página no sentido horário (90, 180 ou 270 graus)."""
+    transposicoes = {
+        90: Image.Transpose.ROTATE_270,
+        180: Image.Transpose.ROTATE_180,
+        270: Image.Transpose.ROTATE_90,
+    }
+    operacao = transposicoes.get(angulo_horario)
+    if operacao is None:
+        return imagem_bytes
+
+    with Image.open(BytesIO(imagem_bytes)) as img:
+        rotacionada = img.transpose(operacao)
+        saida = BytesIO()
+        rotacionada.save(saida, format='PNG')
+        return saida.getvalue()
+
+
 def _inicializar_banco(data_dir: Path) -> None:
     """Garante a estrutura de tabelas e índices do banco SQLite local."""
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -504,16 +522,28 @@ def criar_app() -> Flask:
                     400,
                     description='Informe uma data válida no formato DD/MM/AAAA ou deixe em branco.',
                 )
+
+        angulo_bruto = request.form.get('angulo_rotacao', '0').strip()
+        try:
+            angulo = int(angulo_bruto) % 360
+        except ValueError:
+            angulo = 0
+
         with _conectar_banco(data_dir) as conn:
             linha = conn.execute(
-                'SELECT id, lote_id FROM registros WHERE id = ?',
+                'SELECT id, lote_id, pagina_bytes FROM registros WHERE id = ?',
                 (registro_id,),
             ).fetchone()
             if linha is None:
                 abort(404)
+
+            pagina_bytes = linha['pagina_bytes']
+            if angulo in (90, 180, 270):
+                pagina_bytes = _rotacionar_pagina_bytes(pagina_bytes, angulo)
+
             conn.execute(
-                'UPDATE registros SET data = ?, validado = 1 WHERE id = ?',
-                (valor, registro_id),
+                'UPDATE registros SET data = ?, pagina_bytes = ?, validado = 1 WHERE id = ?',
+                (valor, pagina_bytes, registro_id),
             )
             lote_id = linha['lote_id']
         _gerar_relatorios(data_dir)
